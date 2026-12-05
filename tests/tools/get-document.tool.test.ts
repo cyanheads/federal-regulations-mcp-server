@@ -5,8 +5,11 @@
  * @module tests/tools/get-document.tool.test
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { FR_DOCUMENT_NUMBER_PATTERN } from '@/mcp-server/tools/definitions/document-number.js';
 import type { FrDocumentDetail } from '@/services/federal-register/types.js';
+import { bestCpuMs, CPU_TIMED_TEST_TIMEOUT_MS, expectLinearGrowth } from '../helpers/cpu-time.js';
 import { handlerContext } from '../helpers/handler-context.js';
 
 const getDocumentFn = vi.hoisted(() => vi.fn());
@@ -244,5 +247,68 @@ describe('getDocumentTool', () => {
     const blocks = getDocumentTool.format!(detail);
     const text = blocks.map((b) => (b.type === 'text' ? b.text : '')).join('');
     expect(text).toMatch(/^\*\*FR 2025-14555\*\* · Rule · Environmental Protection Agency/m);
+  });
+
+  describe('FR Doc. prefix normalization (#84)', () => {
+    it.each([
+      ['FR Doc. 2024-07773', '2024-07773'],
+      ['FR Doc 2024-07773', '2024-07773'],
+      ['FR Doc.2024-07773', '2024-07773'],
+      ['FR Doc No: 2025-02345', '2025-02345'],
+      ['FR Doc. No. 2024-07773', '2024-07773'],
+      ['FR Doc. No.: 2024-07773', '2024-07773'],
+      ['fr doc. e9-25990', 'E9-25990'],
+    ])('strips printed prefix on %j and passes %s to the service', async (raw, canonical) => {
+      getDocumentFn.mockResolvedValue({ ...detail, documentNumber: canonical });
+      const ctx = handlerContext(getDocumentTool);
+      const input = getDocumentTool.input.parse({ document_number: raw });
+      await getDocumentTool.handler(input, ctx);
+      expect(getDocumentFn).toHaveBeenCalledWith(canonical, undefined, ctx);
+    });
+
+    it.each([
+      'FR Doc.',
+      'FR Doc. No.',
+      'FR Doc. not-a-number',
+      'FR Doc. 2024-07773 Filed 4-10-24',
+      '2025-14555 ',
+      '90 FR 12345',
+      123,
+      null,
+    ])('rejects %j at the schema boundary', (value) => {
+      expect(getDocumentTool.input.safeParse({ document_number: value }).success).toBe(false);
+    });
+
+    it('preserves the advertised JSON Schema type and pattern on input', () => {
+      const schema = z.toJSONSchema(getDocumentTool.input, { io: 'input' }) as {
+        properties?: Record<string, { type?: string; pattern?: string }>;
+      };
+      expect(schema.properties?.document_number?.type).toBe('string');
+      expect(schema.properties?.document_number?.pattern).toBe(FR_DOCUMENT_NUMBER_PATTERN.source);
+    });
+
+    it(
+      'strips prefixes in linear time across adversarial whitespace inputs',
+      async () => {
+        const smallN = 10_000;
+        const factor = 10;
+        const largeN = smallN * factor;
+        const cases: Array<[label: string, make: (n: number) => string]> = [
+          ['long spaces', (n) => `FR Doc ${' '.repeat(n)}not-a-number`],
+          ['spaces before newline', (n) => `FR Doc.${' '.repeat(n)}\n`],
+          ['repeated CRLF', (n) => `FR Doc ${'\r\n'.repeat(Math.floor(n / 2))}x`],
+        ];
+        for (const [, make] of cases) {
+          const smallInput = make(smallN);
+          const largeInput = make(largeN);
+          const timings = await bestCpuMs(
+            () => getDocumentTool.input.safeParse({ document_number: smallInput }),
+            () => getDocumentTool.input.safeParse({ document_number: largeInput }),
+          );
+          expectLinearGrowth(timings, { factor, capMs: 150 });
+        }
+      },
+      CPU_TIMED_TEST_TIMEOUT_MS,
+    );
   });
 });

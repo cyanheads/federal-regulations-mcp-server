@@ -30,7 +30,7 @@ export const getDocumentTool = tool('regulations_get_document', {
   annotations: { readOnlyHint: true, idempotentHint: true },
   input: z.object({
     document_number: frDocumentNumber().describe(
-      'Federal Register document number, as regulations_search_rules returns it in documentNumber: "2024-07773" from 2010 on, older and correction numbers like "98-1572", "E9-25990", or "C1-2009-30484".',
+      'Federal Register document number, as regulations_search_rules returns it in documentNumber: "2024-07773" from 2010 on, older and correction numbers like "98-1572", "E9-25990", or "C1-2009-30484". Leading printed prefixes such as "FR Doc.", "FR Doc. No.", or "FR Doc No:" are accepted and stripped.',
     ),
     include_full_text: z
       .boolean()

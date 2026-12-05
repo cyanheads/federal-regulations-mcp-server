@@ -294,9 +294,7 @@ export const searchRulesTool = tool('regulations_search_rules', {
             title: z.string().describe('Document title.'),
             type: z
               .string()
-              .describe(
-                'Document type: Proposed Rule, Final Rule, Notice, or Presidential Document.',
-              ),
+              .describe('Document type: Proposed Rule, Rule, Notice, or Presidential Document.'),
             abstract: z
               .string()
               .nullable()

@@ -17,9 +17,26 @@ import { z } from '@cyanheads/mcp-ts-core';
  */
 export const FR_DOCUMENT_NUMBER_PATTERN = /^[A-Za-z]?[0-9]{1,4}-[0-9]{1,6}(-[0-9]{1,6})?$/;
 
-/** A Federal Register document number. A fresh schema per call keeps each field's JSON Schema inline. */
+/**
+ * Printed Federal Register filing-line and header prefixes (`FR Doc. 2024-07773`,
+ * `FR Doc No: 2024-07773`, `FR Doc. No. 2024-07773`), stripped before matching
+ * {@link FR_DOCUMENT_NUMBER_PATTERN}. Anchored and structured with non-overlapping
+ * whitespace runs separated by required literals (`doc`, `no`) so matching stays
+ * linear on adversarial whitespace input.
+ */
+const FR_DOC_PREFIX = /^fr\s+doc\.?(?:\s+no\.?:?)?\s*/i;
+
+/**
+ * A Federal Register document number. Strips any leading printed `FR Doc.` /
+ * `FR Doc No:` prefix while preserving the advertised JSON Schema `type` and
+ * `pattern` on `tools/list`. A fresh schema per call keeps each field's JSON
+ * Schema inline.
+ */
 export function frDocumentNumber() {
-  return z.string().regex(FR_DOCUMENT_NUMBER_PATTERN);
+  return z.preprocess(
+    (value) => (typeof value === 'string' ? value.replace(FR_DOC_PREFIX, '') : value),
+    z.string().regex(FR_DOCUMENT_NUMBER_PATTERN),
+  );
 }
 
 /**

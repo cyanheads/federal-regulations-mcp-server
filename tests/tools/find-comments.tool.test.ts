@@ -12,10 +12,12 @@
  * @module tests/tools/find-comments.tool.test
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import type { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { notFound } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { FR_DOCUMENT_NUMBER_PATTERN } from '@/mcp-server/tools/definitions/document-number.js';
 import type { CommentDetailResult, CommentListResult } from '@/services/regulations-gov/types.js';
 import { handlerContext } from '../helpers/handler-context.js';
 
@@ -341,12 +343,52 @@ describe('findCommentsTool', () => {
     expect(listComments).not.toHaveBeenCalled();
   });
 
-  it.each(['EPA-HQ-OW-2022-0114-0027', '90 FR 12345', 'not-a-number'])(
-    'rejects fr_document_number %j at the schema',
-    (value) => {
-      expect(findCommentsTool.input.safeParse({ fr_document_number: value }).success).toBe(false);
-    },
-  );
+  it.each([
+    'EPA-HQ-OW-2022-0114-0027',
+    '90 FR 12345',
+    'not-a-number',
+    'FR Doc.',
+    'FR Doc. No.',
+    'FR Doc. not-a-number',
+    'FR Doc. 2024-07773 Filed 4-10-24',
+    '2025-14555 ',
+  ])('rejects fr_document_number %j at the schema', (value) => {
+    expect(findCommentsTool.input.safeParse({ fr_document_number: value }).success).toBe(false);
+  });
+
+  it.each([
+    ['FR Doc. 2024-07773', '2024-07773'],
+    ['FR Doc 2024-07773', '2024-07773'],
+    ['FR Doc.2024-07773', '2024-07773'],
+    ['FR Doc No: 2025-02345', '2025-02345'],
+    ['FR Doc. No. 2024-07773', '2024-07773'],
+    ['fr doc. e9-25990', 'E9-25990'],
+  ])('strips printed FR Doc. prefix on fr_document_number %j -> %s', async (raw, canonical) => {
+    resolveFrDocument.mockResolvedValue({
+      documentId: 'EPA-HQ-OW-2022-0114-0027',
+      objectId: '0900006485883ec6',
+      docketId: 'EPA-HQ-OW-2022-0114',
+    });
+    listComments.mockResolvedValue(listResult);
+    const ctx = handlerContext(findCommentsTool);
+    await findCommentsTool.handler(findCommentsTool.input.parse({ fr_document_number: raw }), ctx);
+    expect(resolveFrDocument).toHaveBeenCalledWith(canonical, ctx);
+  });
+
+  it('keeps "" accepted and preserves the exact advertised pattern on fr_document_number', () => {
+    expect(findCommentsTool.input.safeParse({ fr_document_number: '' }).success).toBe(true);
+    const schema = z.toJSONSchema(findCommentsTool.input, { io: 'input' }) as {
+      properties?: Record<
+        string,
+        { anyOf?: Array<{ const?: string; type?: string; pattern?: string }> }
+      >;
+    };
+    const branches = schema.properties?.fr_document_number?.anyOf ?? [];
+    expect(branches).toContainEqual(expect.objectContaining({ const: '' }));
+    expect(branches).toContainEqual(
+      expect.objectContaining({ type: 'string', pattern: FR_DOCUMENT_NUMBER_PATTERN.source }),
+    );
+  });
 
   it('uses a 16-hex object ID as given, with no resolution call', async () => {
     listComments.mockResolvedValue(listResult);

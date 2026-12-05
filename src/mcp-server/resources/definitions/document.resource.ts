@@ -21,13 +21,14 @@ export const documentResource = resource('regulations://document/{documentNumber
     'A single Federal Register document by FR number: metadata, citation and pages, EO 12866 significance, presidential-document identifiers (subtype, number, signing date, president), and the cross-source handles (Regulations.gov docket and document IDs, printed docket numbers, affected CFR parts, comment count and comment URL) that chain into the search, comment, and codified-text tools. Mirrors regulations_get_document (full text omitted).',
   mimeType: 'application/json',
   /**
-   * Validated as the template hands it over: the pattern admits only unreserved
-   * URI characters, which RFC 6570 expansion never percent-encodes, so a valid
-   * number arrives exactly as written.
+   * URI variables are percent-decoded once before `params` validation when
+   * `decodeResourceParams: true` is enabled on `createApp()`, so a prefixed
+   * form such as `FR%20Doc.%202024-07773` arrives decoded and `frDocumentNumber`
+   * strips its leading printed prefix.
    */
   params: z.object({
     documentNumber: frDocumentNumber().describe(
-      'Federal Register document number: "2024-07773" from 2010 on, older and correction numbers like "98-1572", "E9-25990", or "C1-2009-30484".',
+      'Federal Register document number: "2024-07773" from 2010 on, older and correction numbers like "98-1572", "E9-25990", or "C1-2009-30484". Leading printed prefixes such as "FR Doc.", "FR Doc. No.", or "FR Doc No:" are accepted and stripped.',
     ),
   }),
   errors: [

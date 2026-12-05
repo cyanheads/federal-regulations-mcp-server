@@ -1,4 +1,4 @@
-/** @fileoverview Report successful Federal Register agency filter rewrites on both tools. */
+/** @fileoverview Report successful Federal Register agency filter rewrites across tools. */
 
 import type { Context } from '@cyanheads/mcp-ts-core';
 import { ATTR_MCP_TOOL_NAME, createCounter } from '@cyanheads/mcp-ts-core/utils';
@@ -9,7 +9,10 @@ let resolutions: ReturnType<typeof createCounter> | undefined;
 /** Log each rewrite and return the notice to compose with the tool's other guidance. */
 export function agencyNotice(
   rewrites: readonly AgencyRewrite[] | undefined,
-  tool: 'regulations_search_rules' | 'regulations_list_open_comments',
+  tool:
+    | 'regulations_search_rules'
+    | 'regulations_list_open_comments'
+    | 'regulations_list_public_inspection',
   ctx: Context,
 ): string | undefined {
   if (!rewrites?.length) return undefined;

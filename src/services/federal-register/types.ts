@@ -306,3 +306,81 @@ export interface OpenCommentsParams {
   query?: string | undefined;
   types: readonly OpenCommentType[];
 }
+
+/** Raw Federal Register public-inspection document as returned by `/public-inspection-documents`. */
+export interface RawFrPublicInspectionDocument {
+  agencies?: RawFrDocument['agencies'];
+  docket_numbers?: string[] | null;
+  document_number?: string;
+  filed_at?: string | null;
+  filing_type?: string | null;
+  html_url?: string | null;
+  num_pages?: number | null;
+  pdf_url?: string | null;
+  publication_date?: string | null;
+  title?: string | null;
+  type?: string | null;
+}
+
+/** Raw public-inspection list response envelope. */
+export interface RawFrPublicInspectionResponse {
+  count?: number;
+  regular_filings_updated_at?: string | null;
+  results?: RawFrPublicInspectionDocument[];
+  special_filings_updated_at?: string | null;
+}
+
+/** Normalized public-inspection filing row. */
+export interface FrPublicInspectionDocument {
+  agencies: FrAgency[];
+  docketNumbers: string[];
+  documentNumber: string;
+  filedAt: string | null;
+  filingType: string | null;
+  htmlUrl: string | null;
+  numPages: number | null;
+  pdfUrl: string | null;
+  publicationDate: string | null;
+  title: string;
+  type: string;
+}
+
+/** Parameters for listing Federal Register public-inspection filings. */
+export interface FrPublicInspectionParams {
+  agencies?: string[] | undefined;
+  date?: string | undefined;
+}
+
+/** Normalized public-inspection list response (full daily list, filtered/paged locally). */
+export interface FrPublicInspectionResponse extends AgencyResolution {
+  regularFilingsUpdatedAt: string | null;
+  resolvedAgencies?: string[] | undefined;
+  results: FrPublicInspectionDocument[];
+  specialFilingsUpdatedAt: string | null;
+}
+
+/**
+ * One published Federal Register final rule affecting a CFR part whose
+ * effective date falls strictly after the eCFR text date being served.
+ */
+export interface PendingPartRule {
+  citation: string | null;
+  documentNumber: string;
+  effectiveOn: string;
+  title: string;
+}
+
+/**
+ * Outcome of a best-effort lookup for published final rules on a numeric CFR
+ * part taking effect after the served eCFR date.
+ */
+export interface PendingPartRulesResult {
+  /** True when the lookup degraded due to an upstream, budget, or parse failure. */
+  degraded: boolean;
+  /** Present when the lookup degraded or when upstream reported more than 100 matching rules. */
+  notice?: string;
+  /** Matching rules (up to 100), sorted by `effectiveOn` ascending then `documentNumber`. */
+  rules: PendingPartRule[];
+  /** Total matching rules reported by the Federal Register (0 when none or degraded). */
+  totalCount: number;
+}

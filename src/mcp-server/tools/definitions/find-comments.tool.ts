@@ -125,12 +125,12 @@ export const findCommentsTool = tool('regulations_find_comments', {
       .union([
         z.literal(''),
         frDocumentNumber().describe(
-          'Federal Register document number (e.g. "2023-05471", "E9-25990").',
+          'Federal Register document number (e.g. "2023-05471", "E9-25990", or with a leading "FR Doc." / "FR Doc No:" prefix).',
         ),
       ])
       .optional()
       .describe(
-        'Convenience: fetch comments on the Regulations.gov document carrying a Federal Register number (e.g. "2023-05471"; older numbers like "E9-25990" too). A Regulations.gov document ID ("EPA-HQ-OW-2022-0114-0027") is not an FR number; pass it as document_object_id. Saves a get_document → get_docket hop. A document that is not on Regulations.gov — a presidential document, for one — answers not_found. Mutually exclusive with the other three targeting parameters.',
+        'Convenience: fetch comments on the Regulations.gov document carrying a Federal Register number (e.g. "2023-05471"; older numbers like "E9-25990" and leading printed prefixes such as "FR Doc." or "FR Doc No:" are accepted too). A Regulations.gov document ID ("EPA-HQ-OW-2022-0114-0027") is not an FR number; pass it as document_object_id. Saves a get_document → get_docket hop. A document that is not on Regulations.gov — a presidential document, for one — answers not_found. Mutually exclusive with the other three targeting parameters.',
       ),
     comment_id: z
       .string()

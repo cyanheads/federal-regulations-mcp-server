@@ -28,6 +28,7 @@ vi.mock('@cyanheads/mcp-ts-core/utils', async (importOriginal) => {
 const { FederalRegisterService } = await import(
   '@/services/federal-register/federal-register-service.js'
 );
+const { REQUEST_BUDGET_MS, requestBudget } = await import('@/services/request-budget.js');
 
 /** A JSON Response stub. */
 function jsonResponse(body: unknown): Response {
@@ -1084,5 +1085,489 @@ describe('FederalRegisterService', () => {
     expect(result.results).toHaveLength(1);
     expect(result.results[0]!.documentNumber).toBe('2025-1');
     expect(result.results[0]!.commentCount).toBe(12);
+  });
+
+  describe('listPublicInspection (#81)', () => {
+    it('fetches /current.json when date is omitted and trims trailing title whitespace', async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({
+          count: 2,
+          regular_filings_updated_at: '2026-12-04T08:45:00.000-05:00',
+          special_filings_updated_at: '2026-12-04T18:20:00.000-05:00',
+          results: [
+            {
+              document_number: '2026-24712',
+              title: 'Tariff Clarifications  ',
+              type: 'Notice',
+              agencies: [
+                {
+                  raw_name: 'Industry and Security Bureau',
+                  name: 'Industry and Security Bureau',
+                  slug: 'industry-and-security-bureau',
+                },
+              ],
+              filing_type: 'special',
+              filed_at: '2026-12-02T17:10:00.000-05:00',
+              publication_date: '2026-12-07',
+              docket_numbers: ['BIS-2026-0001'],
+              pdf_url: 'https://public-inspection.federalregister.gov/2026-24712.pdf',
+              html_url: 'https://www.federalregister.gov/public-inspection/2026-24712/x',
+              num_pages: 10,
+            },
+            {
+              // Sparse row with omitted optional fields
+              document_number: '2026-24713',
+              title: '   ',
+            },
+          ],
+        }),
+      );
+
+      const res = await service.listPublicInspection({}, createMockContext());
+      const url = new URL(fetchMock.mock.calls[0]![0] as string);
+      expect(url.pathname).toBe('/api/v1/public-inspection-documents/current.json');
+      expect(res.regularFilingsUpdatedAt).toBe('2026-12-04T08:45:00.000-05:00');
+      expect(res.specialFilingsUpdatedAt).toBe('2026-12-04T18:20:00.000-05:00');
+      expect(res.results[0]).toEqual({
+        documentNumber: '2026-24712',
+        title: 'Tariff Clarifications',
+        type: 'Notice',
+        agencies: [{ name: 'Industry and Security Bureau', slug: 'industry-and-security-bureau' }],
+        filingType: 'special',
+        filedAt: '2026-12-02T17:10:00.000-05:00',
+        publicationDate: '2026-12-07',
+        docketNumbers: ['BIS-2026-0001'],
+        pdfUrl: 'https://public-inspection.federalregister.gov/2026-24712.pdf',
+        htmlUrl: 'https://www.federalregister.gov/public-inspection/2026-24712/x',
+        numPages: 10,
+      });
+      expect(res.results[1]).toEqual({
+        documentNumber: '2026-24713',
+        title: '(untitled)',
+        type: 'Unknown',
+        agencies: [],
+        filingType: null,
+        filedAt: null,
+        publicationDate: null,
+        docketNumbers: [],
+        pdfUrl: null,
+        htmlUrl: null,
+        numPages: null,
+      });
+    });
+
+    it('fetches /public-inspection-documents.json?conditions[available_on]=date and handles empty weekend responses', async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ count: 0, results: [] }));
+      const res = await service.listPublicInspection({ date: '2026-11-29' }, createMockContext());
+      const url = new URL(fetchMock.mock.calls[0]![0] as string);
+      expect(url.pathname).toBe('/api/v1/public-inspection-documents.json');
+      expect(url.searchParams.get('conditions[available_on]')).toBe('2026-11-29');
+      expect(res.regularFilingsUpdatedAt).toBeNull();
+      expect(res.specialFilingsUpdatedAt).toBeNull();
+      expect(res.results).toEqual([]);
+    });
+
+    it('maps HTML error pages to upstream_unavailable', async () => {
+      fetchMock.mockImplementation(() =>
+        Promise.resolve(textResponse('<!DOCTYPE html><html><body>503</body></html>')),
+      );
+      const err = await service
+        .listPublicInspection({}, createMockContext())
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(McpError);
+      expect((err as McpError).code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+      expect((err as McpError).data?.reason).toBe('upstream_unavailable');
+    });
+  });
+
+  describe('listPendingPartRules (#85)', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('queries FR with effective_date[gte]=<afterDate + 1 day>, slim fields, and sorts by effectiveOn asc then documentNumber', async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({
+          count: 3,
+          results: [
+            {
+              document_number: '2026-22888',
+              citation: '91 FR 72433',
+              effective_on: '2027-01-11',
+              title: 'Modification of SNURs  ',
+            },
+            {
+              document_number: '2026-17211',
+              citation: null,
+              effective_on: '2026-12-14',
+              title: 'Later number same day',
+            },
+            {
+              document_number: '2026-9999',
+              citation: '91 FR 65461',
+              effective_on: '2026-12-14',
+              title: 'Earlier number same day',
+            },
+          ],
+        }),
+      );
+
+      const res = await service.listPendingPartRules(40, '721', '2026-12-02', createMockContext());
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const url = new URL(fetchMock.mock.calls[0]![0] as string);
+      expect(url.pathname).toBe('/api/v1/documents.json');
+      expect(url.searchParams.getAll('conditions[type][]')).toEqual(['RULE']);
+      expect(url.searchParams.get('conditions[cfr][title]')).toBe('40');
+      expect(url.searchParams.get('conditions[cfr][part]')).toBe('721');
+      expect(url.searchParams.get('conditions[effective_date][gte]')).toBe('2026-12-03');
+      expect(url.searchParams.get('per_page')).toBe('100');
+      expect(url.searchParams.getAll('fields[]')).toEqual([
+        'document_number',
+        'citation',
+        'effective_on',
+        'title',
+      ]);
+
+      expect(res).toEqual({
+        degraded: false,
+        totalCount: 3,
+        rules: [
+          {
+            documentNumber: '2026-9999',
+            citation: '91 FR 65461',
+            effectiveOn: '2026-12-14',
+            title: 'Earlier number same day',
+          },
+          {
+            documentNumber: '2026-17211',
+            citation: null,
+            effectiveOn: '2026-12-14',
+            title: 'Later number same day',
+          },
+          {
+            documentNumber: '2026-22888',
+            citation: '91 FR 72433',
+            effectiveOn: '2027-01-11',
+            title: 'Modification of SNURs',
+          },
+        ],
+      });
+    });
+
+    it('advances afterDate across year and leap-day boundaries accurately', async () => {
+      fetchMock.mockImplementation(() =>
+        Promise.resolve(jsonResponse({ description: 'empty', count: 0 })),
+      );
+      await service.listPendingPartRules(40, '721', '2026-12-31', createMockContext());
+      await service.listPendingPartRules(40, '721', '2024-02-28', createMockContext());
+      await service.listPendingPartRules(40, '721', '2025-02-28', createMockContext());
+
+      const dates = fetchMock.mock.calls.map(([u]) =>
+        new URL(String(u)).searchParams.get('conditions[effective_date][gte]'),
+      );
+      expect(dates).toEqual(['2027-01-01', '2024-02-29', '2025-03-01']);
+    });
+
+    it('treats real FR empty envelope (count: 0 with results omitted) as empty, not degraded', async () => {
+      // Live FR /documents.json omits `results` completely when count is 0.
+      fetchMock.mockResolvedValueOnce(jsonResponse({ description: 'Documents', count: 0 }));
+      const res = await service.listPendingPartRules(40, '721', '2026-12-02', createMockContext());
+      expect(res).toEqual({ rules: [], totalCount: 0, degraded: false });
+      expect(res.notice).toBeUndefined();
+    });
+
+    it.each(['1203a', '16A', '', '50-51'])(
+      'skips non-numeric part %j with zero upstream requests',
+      async (part) => {
+        const res = await service.listPendingPartRules(14, part, '2026-12-02', createMockContext());
+        expect(res).toEqual({ rules: [], totalCount: 0, degraded: false });
+        expect(fetchMock).not.toHaveBeenCalled();
+      },
+    );
+
+    it('attaches a notice naming the total and regulations_search_rules when >100 rules match', async () => {
+      const hundred = Array.from({ length: 100 }, (_, i) => ({
+        document_number: `2026-${20000 + i}`,
+        citation: `91 FR ${70000 + i}`,
+        effective_on: '2026-12-15',
+        title: `Rule ${i}`,
+      }));
+      fetchMock.mockResolvedValueOnce(jsonResponse({ count: 142, results: hundred }));
+
+      const res = await service.listPendingPartRules(14, '39', '2026-11-23', createMockContext());
+      expect(res.degraded).toBe(false);
+      expect(res.totalCount).toBe(142);
+      expect(res.rules).toHaveLength(100);
+      expect(res.notice).toContain('142');
+      expect(res.notice).toContain('regulations_search_rules');
+      expect(res.notice).toContain('2026-11-24');
+    });
+
+    it.each([
+      [
+        'HTTP 400',
+        () =>
+          Promise.reject(new McpError(JsonRpcErrorCode.InvalidParams, 'HTTP 400', { status: 400 })),
+      ],
+      [
+        'HTTP 429',
+        () =>
+          Promise.reject(new McpError(JsonRpcErrorCode.RateLimited, 'HTTP 429', { status: 429 })),
+      ],
+      [
+        'HTTP 503',
+        () =>
+          Promise.reject(
+            new McpError(JsonRpcErrorCode.ServiceUnavailable, 'HTTP 503', { status: 503 }),
+          ),
+      ],
+      ['network error', () => Promise.reject(new TypeError('fetch failed'))],
+      [
+        'HTML error page',
+        () => Promise.resolve(textResponse('<!DOCTYPE html><html><body>502</body></html>')),
+      ],
+      ['malformed JSON', () => Promise.resolve(textResponse('{not-json'))],
+      ['non-object JSON', () => Promise.resolve(textResponse('"ok"'))],
+      ['missing count', () => Promise.resolve(jsonResponse({ results: [] }))],
+      ['count > 0 without results array', () => Promise.resolve(jsonResponse({ count: 3 }))],
+    ])(
+      'degrades cleanly in 1 attempt with no retries and without caching on %s',
+      async (_label, responder) => {
+        fetchMock.mockImplementationOnce(responder);
+        const first = await service.listPendingPartRules(
+          40,
+          '721',
+          '2026-12-02',
+          createMockContext(),
+        );
+        expect(first.degraded).toBe(true);
+        expect(first.rules).toEqual([]);
+        expect(first.totalCount).toBe(0);
+        expect(first.notice).toMatch(/could not be checked/i);
+        expect(first.notice).toContain('regulations_search_rules');
+        // Single attempt, zero retries
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        // Failures are never cached — next call hits upstream and succeeds
+        fetchMock.mockResolvedValueOnce(jsonResponse({ count: 0, results: [] }));
+        const second = await service.listPendingPartRules(
+          40,
+          '721',
+          '2026-12-02',
+          createMockContext(),
+        );
+        expect(second).toEqual({ rules: [], totalCount: 0, degraded: false });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it('degrades on per-call timeout (8 s) in one attempt without retries', async () => {
+      vi.useFakeTimers();
+      fetchMock.mockImplementationOnce(
+        (_url: string, _ms: number, _ctx: unknown, init?: { signal?: AbortSignal }) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+              once: true,
+            });
+          }),
+      );
+
+      const pending = service.listPendingPartRules(40, '721', '2026-12-02', createMockContext());
+      await vi.advanceTimersByTimeAsync(8_500);
+      const res = await pending;
+      expect(res.degraded).toBe(true);
+      expect(res.rules).toEqual([]);
+      expect(res.notice).toMatch(/could not be checked/i);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('degrades without fetching when the request budget is already spent', async () => {
+      vi.useFakeTimers();
+      const ctx = createMockContext();
+      const budget = requestBudget(ctx);
+      await vi.advanceTimersByTimeAsync(REQUEST_BUDGET_MS + 10);
+
+      const res = await service.listPendingPartRules(40, '721', '2026-12-02', ctx, budget);
+      expect(res.degraded).toBe(true);
+      expect(res.rules).toEqual([]);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('caches successful results per (title, part, afterDate), honors TTL, and evicts oldest past cap', async () => {
+      vi.useFakeTimers();
+      fetchMock.mockImplementation(() =>
+        Promise.resolve(
+          jsonResponse({
+            count: 1,
+            results: [
+              {
+                document_number: '2026-21051',
+                citation: '91 FR 65461',
+                effective_on: '2026-12-14',
+                title: 'Rule A',
+              },
+            ],
+          }),
+        ),
+      );
+
+      const a = await service.listPendingPartRules(40, '721', '2026-12-02', createMockContext());
+      const b = await service.listPendingPartRules(40, '721', '2026-12-02', createMockContext());
+      expect(a).toEqual(b);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Different date misses cache
+      await service.listPendingPartRules(40, '721', '2026-12-03', createMockContext());
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      // Advancing past 15-minute TTL re-fetches on a fresh request
+      await vi.advanceTimersByTimeAsync(15 * 60_000 + 1);
+      await service.listPendingPartRules(40, '721', '2026-12-02', createMockContext());
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+
+      // Fill past 64-entry cache cap so oldest entry (40/1/2026-12-02) is evicted
+      fetchMock.mockClear();
+      for (let i = 1; i <= 65; i++) {
+        await service.listPendingPartRules(40, String(i), '2026-12-02', createMockContext());
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(65);
+      // Part 1 was evicted, so fetching it again hits upstream
+      await service.listPendingPartRules(40, '1', '2026-12-02', createMockContext());
+      expect(fetchMock).toHaveBeenCalledTimes(66);
+    });
+
+    it('propagates caller abort while isolating a shared in-flight load for other concurrent callers', async () => {
+      let resolveFetch!: (res: Response) => void;
+      let capturedSignal: AbortSignal | undefined;
+      fetchMock.mockImplementationOnce(
+        (_url: string, _ms: number, _ctx: unknown, init?: { signal?: AbortSignal }) => {
+          capturedSignal = init?.signal;
+          return new Promise<Response>((resolve) => {
+            resolveFetch = resolve;
+          });
+        },
+      );
+
+      const ctrlA = new AbortController();
+      const ctrlB = new AbortController();
+      const callA = service.listPendingPartRules(
+        40,
+        '721',
+        '2026-12-02',
+        createMockContext({ signal: ctrlA.signal }),
+      );
+      const callB = service.listPendingPartRules(
+        40,
+        '721',
+        '2026-12-02',
+        createMockContext({ signal: ctrlB.signal }),
+      );
+
+      // Both callers share one upstream request
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Caller A cancels: rejects A, does NOT abort the shared fetch for B
+      ctrlA.abort('caller A cancelled');
+      await expect(callA).rejects.toBe('caller A cancelled');
+      expect(capturedSignal?.aborted).toBe(false);
+
+      // Upstream completes: Caller B gets the real rules and populates cache
+      resolveFetch(
+        jsonResponse({
+          count: 1,
+          results: [
+            {
+              document_number: '2026-21051',
+              citation: '91 FR 65461',
+              effective_on: '2026-12-14',
+              title: 'SNUR Rule',
+            },
+          ],
+        }),
+      );
+      const resB = await callB;
+      expect(resB.degraded).toBe(false);
+      expect(resB.rules.map((r) => r.documentNumber)).toEqual(['2026-21051']);
+
+      // Subsequent call hits cache populated by B
+      const resC = await service.listPendingPartRules(40, '721', '2026-12-02', createMockContext());
+      expect(resC.rules.map((r) => r.documentNumber)).toEqual(['2026-21051']);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('aborts the underlying fetch when the sole caller cancels mid-flight', async () => {
+      let capturedSignal: AbortSignal | undefined;
+      fetchMock.mockImplementationOnce(
+        (_url: string, _ms: number, _ctx: unknown, init?: { signal?: AbortSignal }) => {
+          capturedSignal = init?.signal;
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+              once: true,
+            });
+          });
+        },
+      );
+
+      const ctrl = new AbortController();
+      const pending = service.listPendingPartRules(
+        40,
+        '721',
+        '2026-12-02',
+        createMockContext({ signal: ctrl.signal }),
+      );
+      ctrl.abort('solo cancel');
+      await expect(pending).rejects.toBe('solo cancel');
+      expect(capturedSignal?.aborted).toBe(true);
+    });
+
+    it('evicts an aborted sole-waiter entry immediately so the next caller fetches fresh', async () => {
+      let rejectFirst!: (reason: unknown) => void;
+      fetchMock
+        .mockImplementationOnce(
+          () =>
+            new Promise<Response>((_resolve, reject) => {
+              // Simulate real HTTP teardown: the underlying socket rejection
+              // arrives on a later turn after entry.controller.abort().
+              rejectFirst = reject;
+            }),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse({
+            count: 1,
+            results: [
+              {
+                document_number: '2026-22888',
+                citation: '91 FR 72433',
+                effective_on: '2027-01-11',
+                title: 'Fresh Rule',
+              },
+            ],
+          }),
+        );
+
+      const ctrl = new AbortController();
+      const first = service.listPendingPartRules(
+        40,
+        '721',
+        '2026-12-02',
+        createMockContext({ signal: ctrl.signal }),
+      );
+      ctrl.abort('solo cancel');
+      await expect(first).rejects.toBe('solo cancel');
+
+      // Start the next caller BEFORE the first fetch's underlying rejection
+      // finishes tearing down — it must not attach to the aborted entry.
+      const secondPromise = service.listPendingPartRules(
+        40,
+        '721',
+        '2026-12-02',
+        createMockContext(),
+      );
+      rejectFirst(new DOMException('aborted', 'AbortError'));
+      const second = await secondPromise;
+      expect(second.degraded).toBe(false);
+      expect(second.rules.map((r) => r.documentNumber)).toEqual(['2026-22888']);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
   });
 });
