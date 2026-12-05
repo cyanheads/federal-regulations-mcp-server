@@ -31,7 +31,7 @@ export interface JsonApiSingle<A> {
   included?: Array<JsonApiResource<RawAttachmentAttributes>>;
 }
 
-/** Raw docket attributes. */
+/** Raw docket attributes (single-docket endpoint). */
 export interface RawDocketAttributes {
   agencyId?: string | null;
   dkAbstract?: string | null;
@@ -40,6 +40,20 @@ export interface RawDocketAttributes {
   objectId?: string | null;
   program?: string | null;
   rin?: string | null;
+  title?: string | null;
+}
+
+/**
+ * Raw docket list-item attributes (`GET /v4/dockets`). List items carry
+ * `lastModifiedDate` rather than the single-docket endpoint's `modifyDate`.
+ */
+export interface RawDocketSummaryAttributes {
+  agencyId?: string | null;
+  docketId?: string | null;
+  docketType?: string | null;
+  highlightedContent?: string | null;
+  lastModifiedDate?: string | null;
+  objectId?: string | null;
   title?: string | null;
 }
 
@@ -138,6 +152,24 @@ export interface DocketResult {
   objectId: string | null;
   rin: string | null;
   title: string;
+}
+
+/**
+ * Normalized docket summary (`GET /v4/dockets`). Omits docket `objectId` so
+ * callers do not pass it as `document_object_id` to `regulations_find_comments`.
+ */
+export interface DocketSummary {
+  agencyId: string | null;
+  docketId: string;
+  docketType: string | null;
+  lastModifiedDate: string | null;
+  title: string;
+}
+
+/** Normalized docket search list. */
+export interface DocketSearchResult {
+  dockets: DocketSummary[];
+  totalCount: number;
 }
 
 /** Normalized comment summary (list mode). */

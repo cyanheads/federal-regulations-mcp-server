@@ -1,6 +1,7 @@
 /**
  * @fileoverview The paging contract shared by regulations_search_rules,
- * regulations_get_docket, and regulations_find_comments list mode: the last page
+ * regulations_search_dockets, regulations_get_docket, and
+ * regulations_find_comments list mode: the last page
  * each upstream serves, the arithmetic that turns a match count into
  * totalPages, nextPage, truncation, and a past-end page, and the per_page advice
  * a truncation notice gives.

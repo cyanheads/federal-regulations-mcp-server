@@ -1,7 +1,7 @@
 /**
  * @fileoverview RegulationsGovService — keyed client for the Regulations.gov v4
- * API (api.regulations.gov/v4, `X-Api-Key`). Backs `get_docket` and
- * `find_comments`, and enriches `list_open_comments`. JSON:API responses are
+ * API (api.regulations.gov/v4, `X-Api-Key`). Backs `search_dockets`,
+ * `get_docket`, and `find_comments`. JSON:API responses are
  * unwrapped to flat domain objects. The key is optional at the service level
  * (`hasKey()` lets keyless tools degrade or throw `auth_required`, which a key
  * the API rejects raises too); 429s carry a distinct `rate_limited` signal via
@@ -44,6 +44,8 @@ import type {
   CommentListResult,
   CommentSummary,
   DocketResult,
+  DocketSearchResult,
+  DocketSummary,
   DocumentDetailResult,
   FileFormat,
   JsonApiList,
@@ -52,6 +54,7 @@ import type {
   RawAttachmentAttributes,
   RawCommentAttributes,
   RawDocketAttributes,
+  RawDocketSummaryAttributes,
   RawDocumentAttributes,
   RawFileFormat,
   RegDocument,
@@ -66,6 +69,18 @@ const BASE_DELAY_MS = 1500;
  * is a peer that is not going to answer.
  */
 const TIMEOUT_MS = 15_000;
+
+/**
+ * Parameters for a docket search (`GET /v4/dockets`). `sort` is omitted so
+ * Regulations.gov's relevance ranking stands.
+ */
+export interface DocketSearchParams {
+  agencyId?: string | undefined;
+  docketType?: 'Rulemaking' | 'Nonrulemaking' | undefined;
+  page: number;
+  perPage: number;
+  searchTerm: string;
+}
 
 /**
  * Parameters for a docket fetch. A `searchTerm` narrows the documents by
@@ -107,6 +122,29 @@ export class RegulationsGovService {
   /** Whether a Regulations.gov API key is configured. */
   hasKey(): boolean {
     return typeof this.apiKey === 'string' && this.apiKey.length > 0;
+  }
+
+  /** Search dockets by full-text term, optionally narrowed by agency and docket type. */
+  async searchDockets(params: DocketSearchParams, ctx: Context): Promise<DocketSearchResult> {
+    const search = new URLSearchParams({
+      'filter[searchTerm]': params.searchTerm,
+      'page[size]': String(params.perPage),
+      'page[number]': String(params.page),
+    });
+    if (params.agencyId) search.set('filter[agencyId]', params.agencyId);
+    if (params.docketType) search.set('filter[docketType]', params.docketType);
+    const url = `${this.baseUrl}/dockets?${search.toString()}`;
+    const raw = await this.fetchJson<JsonApiList<RawDocketSummaryAttributes>>(
+      url,
+      ctx,
+      'RegulationsGovService.searchDockets',
+    );
+
+    const dockets: DocketSummary[] = (raw.data ?? [])
+      .map((d) => normalizeDocketSummary(d))
+      .filter((d): d is DocketSummary => d !== null);
+
+    return { totalCount: raw.meta?.totalElements ?? dockets.length, dockets };
   }
 
   /** Fetch a docket's metadata plus the documents filed in it. */
@@ -332,12 +370,12 @@ export class RegulationsGovService {
    * Retry is scoped to `retryTransportOnly`: a 429 on the shared hourly key is
    * deterministic for the rest of the window, and expressing that here rather
    * than through `data.retryable` keeps the flag — which is also the caller's own
-   * backoff hint — from contradicting the contract both tools declare.
+   * backoff hint — from contradicting the contract the keyed tools declare.
    */
   private fetchJson<T>(url: string, ctx: Context, operation: string): Promise<T> {
     const key = this.apiKey;
     if (!key) {
-      // Unreachable in normal operation: both keyed tools gate on hasKey() and
+      // Unreachable in normal operation: the keyed tools gate on hasKey() and
       // throw auth_required before any service call. An invariant violation here
       // is a programmer error (a caller bypassed the gate), not an operational one.
       throw internalError('RegulationsGovService called without an API key.', { operation });
@@ -368,7 +406,7 @@ export class RegulationsGovService {
             // Surface rate_limited so the agent backs off, rather than
             // retry-storming the shared key's hourly limit. The fail-fast lives
             // in this call's `isTransient`, not in `data.retryable` — that key
-            // is also the caller's own backoff hint, and both tools declare this
+            // is also the caller's own backoff hint, and the keyed tools declare this
             // failure retryable.
             throw rateLimited('Regulations.gov rate limit hit (1,000 requests/hour per key).', {
               reason: 'rate_limited',
@@ -382,7 +420,7 @@ export class RegulationsGovService {
             // with 403 (API_KEY_INVALID / API_KEY_MISSING) and reserves 401 for
             // the same class, and the caller's move is identical either way —
             // supply a working key. Raised as Unauthorized because that is the
-            // code both tools declare auth_required against; a Forbidden here
+            // code the keyed tools declare auth_required against; a Forbidden here
             // would answer with a code its own contract contradicts. The
             // upstream body is deliberately not captured: a rejected-credential
             // response is the one place an upstream echoes what it was sent.
@@ -469,6 +507,21 @@ async function readInvalidIdTitle(response: Response): Promise<string | null> {
     if (match) return match[1]?.trim() || null;
   }
   return null;
+}
+
+function normalizeDocketSummary(
+  d: JsonApiResource<RawDocketSummaryAttributes>,
+): DocketSummary | null {
+  const a = d.attributes;
+  const docketId = d.id || a?.docketId;
+  if (!docketId) return null;
+  return {
+    docketId,
+    title: a?.title ?? '(untitled docket)',
+    docketType: a?.docketType ?? null,
+    agencyId: a?.agencyId ?? null,
+    lastModifiedDate: a?.lastModifiedDate ?? null,
+  };
 }
 
 function normalizeDocument(d: JsonApiResource<RawDocumentAttributes>): RegDocument | null {
@@ -593,8 +646,26 @@ function stripHtml(html: string): string {
 }
 
 /**
- * Recognize complete cover notes. When an introduction names a submitter or
- * topic, accept a name or title as its remainder and leave prose inline.
+ * A submitter name or rulemaking title: capitalized/numeric tokens (or
+ * parenthesized acronyms) joined by single spaces, with a closed set of
+ * lowercase connectors. Tokens never contain spaces or newlines, keeping
+ * matching linear-time.
+ */
+const NAME_OR_TITLE =
+  /^(?:the )?(?:[\p{Lu}\d][\p{L}\p{M}\p{N}'’&/-]*|\([\p{Lu}\d]+\))(?: (?:[\p{Lu}\d][\p{L}\p{M}\p{N}'’&/-]*|\([\p{Lu}\d]+\)|and|of|the|for|de|in|regarding))*$/u;
+
+/**
+ * Docket-reference cover line prefix: `"See attached file regarding Docket ID:
+ * <docket-id>"` (optional leading `"please"`, optional `"the"`, plural or
+ * `(s)` noun, ID marker punctuation, and either end-of-body or `"; <title>"`).
+ */
+const DOCKET_REF_COVER =
+  /^(?:please )?see (?:the )?attached (?:file|document|comment)(?:s|\(s\))? regarding docket(?: id)?(?:: ?| ?# ?| (?:no\.? )?)[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)+(\.?$|; ?)/i;
+
+/**
+ * Recognize complete cover notes. When an introduction names a submitter,
+ * docket, or topic, accept a name or title as its remainder and leave prose
+ * inline.
  */
 function isStubBody(text: string | null): boolean {
   if (!text) return true;
@@ -609,6 +680,13 @@ function isStubBody(text: string | null): boolean {
     return true;
   }
 
+  const docketRef = DOCKET_REF_COVER.exec(trimmed);
+  if (docketRef) {
+    if (!docketRef[1]?.startsWith(';')) return true;
+    const remainder = trimmed.slice(docketRef[0].length).replace(/\.$/, '');
+    return NAME_OR_TITLE.test(remainder);
+  }
+
   const introduction =
     /^(?:(?:please )?see (?:the )?attached (?:comments? from|documents? with comments and editorial corrections submitted by)|attached is (?:a |the )?comment letter by) /i.exec(
       trimmed,
@@ -616,9 +694,7 @@ function isStubBody(text: string | null): boolean {
   if (!introduction) return false;
 
   const description = trimmed.slice(introduction[0].length).replace(/\.$/, '');
-  return /^(?:the )?(?:[\p{Lu}\d][\p{L}\p{M}\p{N}'’&/-]*|\([\p{Lu}\d]+\))(?: (?:[\p{Lu}\d][\p{L}\p{M}\p{N}'’&/-]*|\([\p{Lu}\d]+\)|and|of|the|for|de|in|regarding))*$/u.test(
-    description,
-  );
+  return NAME_OR_TITLE.test(description);
 }
 
 function normalizeCommentDetail(

@@ -488,6 +488,13 @@ describe('RegulationsGovService', () => {
     'See the attached comments from Lakewood Water District.',
     'Attached is a comment letter by Thurston Public Utility District (PUD) regarding the Per- and Polyfluoroalkyl Substances National Primary Drinking Water Regulation.',
     'Please see the attached documents with comments and editorial corrections submitted by the City of Tulsa Water and Sewer Department.',
+    'See attached file regarding Docket ID: EPA-HQ-OW-2022-0114; Proposed PFAS Drinking Water Standards',
+    'See attached file regarding Docket ID: EPA-HQ-OW-2022-0114; Proposed PFAS Drinking Water Standards.',
+    'See attached file regarding Docket ID: EPA-HQ-OW-2022-0114',
+    'See attached file regarding Docket ID: EPA-HQ-OW-2022-0114.',
+    'Please see the attached comments regarding Docket ID No. EPA-HQ-OW-2022-0114.',
+    'See attached document(s) regarding Docket ID #EPA-HQ-OW-2022-0114; National Primary Drinking Water Regulation',
+    'See the attached files regarding Docket ID EPA-HQ-OW-2022-0114; Per- and Polyfluoroalkyl Substances (PFAS) Rule',
     '',
   ])('flags attachmentOnly for the real stub phrasing %j', async (stub) => {
     fetchSpy.mockResolvedValueOnce(
@@ -560,6 +567,31 @@ describe('RegulationsGovService', () => {
     ],
     ['an attachment reference without attachments', 'Please see the files attached.', false],
     [
+      'a docket-reference cover line without attachments',
+      'See attached file regarding Docket ID: EPA-HQ-OW-2022-0114; Proposed PFAS Drinking Water Standards',
+      false,
+    ],
+    [
+      'a docket-reference cover line followed by a prose sentence',
+      'See attached file regarding Docket ID: EPA-HQ-OW-2022-0114; Proposed PFAS Drinking Water Standards. We oppose this rule.',
+      true,
+    ],
+    [
+      'a docket-reference cover line followed by inline prose after semicolon',
+      'See attached file regarding Docket ID: EPA-HQ-OW-2022-0114; I oppose this rule because compliance costs are too high.',
+      true,
+    ],
+    [
+      'a docket-reference cover line followed by a second paragraph',
+      'See attached file regarding Docket ID: EPA-HQ-OW-2022-0114; Proposed PFAS Drinking Water Standards\n\nWe urge the EPA to revise the monitoring schedule.',
+      true,
+    ],
+    [
+      'a bare docket-reference cover line followed by a newline and prose',
+      'See attached file regarding Docket ID: EPA-HQ-OW-2022-0114\nWe oppose this rule.',
+      true,
+    ],
+    [
       'a long inline letter',
       `See attached file(s)\n\n${'Small utilities need more time to meet the monitoring requirements. '.repeat(15)}`.trim(),
       true,
@@ -594,6 +626,8 @@ describe('RegulationsGovService', () => {
         return detail.attachmentOnly;
       };
       const prefix = 'See attached comments from ';
+      const docketPrefix = 'See attached file regarding Docket ID: ';
+      const docketTitlePrefix = 'See attached file regarding Docket ID: EPA-HQ-OW-2022-0114; ';
       const shapes = [
         { text: (size: number) => `${prefix}${'1'.repeat(size)}.`, max: 320_000, expected: true },
         {
@@ -603,6 +637,31 @@ describe('RegulationsGovService', () => {
         },
         {
           text: (size: number) => `${prefix}${'A\r\n '.repeat(size / 4)}x`,
+          max: 80_000,
+          expected: false,
+        },
+        {
+          text: (size: number) => `${docketPrefix}${'A-'.repeat(size / 2)}A`,
+          max: 80_000,
+          expected: true,
+        },
+        {
+          text: (size: number) => `${docketPrefix}${'A-'.repeat(size / 2)}\nx`,
+          max: 80_000,
+          expected: false,
+        },
+        {
+          text: (size: number) => `${docketTitlePrefix}${'1'.repeat(size)}.`,
+          max: 320_000,
+          expected: true,
+        },
+        {
+          text: (size: number) => `${docketTitlePrefix}${'A '.repeat(size / 2)}\nx`,
+          max: 80_000,
+          expected: false,
+        },
+        {
+          text: (size: number) => `${docketTitlePrefix}${'A\r\n '.repeat(size / 4)}x`,
           max: 80_000,
           expected: false,
         },
@@ -1144,6 +1203,18 @@ describe('RegulationsGovService', () => {
       expect(detail.attachments).toHaveLength(1);
       expect(detail.attachmentOnly).toBe(true);
     });
+
+    it('flags attachmentOnly on a docket-reference cover line whose only attachment is withheld', async () => {
+      const body =
+        'See attached file regarding Docket ID: EPA-HQ-OW-2022-0114; Proposed PFAS Drinking Water Standards';
+      fetchSpy.mockResolvedValueOnce(
+        commentWith([attachment(1, 'Comment', null, 'Copyrighted')], body),
+      );
+      const detail = await newService().getComment('EPA-HQ-OW-2022-0114-1827', createMockContext());
+      expect(detail.attachments).toHaveLength(1);
+      expect(detail.attachmentOnly).toBe(true);
+      expect(detail.bodyText).toBe(body);
+    });
   });
 
   describe('docket existence', () => {
@@ -1280,6 +1351,124 @@ describe('RegulationsGovService', () => {
         createMockContext(),
       );
       expect(plain.comments[0]).not.toHaveProperty('highlightedContent');
+    });
+  });
+
+  describe('docket search', () => {
+    it('unwraps /v4/dockets list items without sort and omits objectId', async () => {
+      fetchSpy.mockResolvedValueOnce(
+        jsonApiResponse({
+          data: [
+            {
+              id: 'FDA-2023-P-4826',
+              type: 'dockets',
+              attributes: {
+                agencyId: 'FDA',
+                objectId: '0b000064861bd731',
+                docketId: 'FDA-2023-P-4826',
+                docketType: 'Nonrulemaking',
+                highlightedContent: null,
+                title: 'Citizen Petition regarding PFAS tolerances',
+                lastModifiedDate: '2026-06-22T16:04:01Z',
+              },
+            },
+          ],
+          meta: { totalElements: 1 },
+        }),
+      );
+
+      const result = await newService().searchDockets(
+        { searchTerm: 'PFAS', agencyId: 'FDA', docketType: 'Nonrulemaking', perPage: 25, page: 1 },
+        createMockContext(),
+      );
+
+      const url = new URL(String(fetchSpy.mock.calls[0]![0]));
+      expect(url.pathname).toBe('/v4/dockets');
+      expect(url.searchParams.get('filter[searchTerm]')).toBe('PFAS');
+      expect(url.searchParams.get('filter[agencyId]')).toBe('FDA');
+      expect(url.searchParams.get('filter[docketType]')).toBe('Nonrulemaking');
+      expect(url.searchParams.get('page[size]')).toBe('25');
+      expect(url.searchParams.get('page[number]')).toBe('1');
+      expect(url.searchParams.has('sort')).toBe(false);
+
+      expect(result).toEqual({
+        totalCount: 1,
+        dockets: [
+          {
+            docketId: 'FDA-2023-P-4826',
+            title: 'Citizen Petition regarding PFAS tolerances',
+            docketType: 'Nonrulemaking',
+            agencyId: 'FDA',
+            lastModifiedDate: '2026-06-22T16:04:01Z',
+          },
+        ],
+      });
+      expect(result.dockets[0]).not.toHaveProperty('objectId');
+    });
+
+    it('omits agencyId and docketType filters when not supplied', async () => {
+      fetchSpy.mockResolvedValueOnce(jsonApiResponse({ data: [], meta: { totalElements: 0 } }));
+
+      const result = await newService().searchDockets(
+        { searchTerm: 'water', perPage: 5, page: 40 },
+        createMockContext(),
+      );
+
+      const params = new URL(String(fetchSpy.mock.calls[0]![0])).searchParams;
+      expect(params.get('filter[searchTerm]')).toBe('water');
+      expect(params.has('filter[agencyId]')).toBe(false);
+      expect(params.has('filter[docketType]')).toBe(false);
+      expect(params.has('sort')).toBe(false);
+      expect(params.get('page[size]')).toBe('5');
+      expect(params.get('page[number]')).toBe('40');
+      expect(result).toEqual({ totalCount: 0, dockets: [] });
+    });
+
+    it('normalizes sparse docket rows and skips entries with no docket ID', async () => {
+      fetchSpy.mockResolvedValueOnce(
+        jsonApiResponse({
+          data: [
+            { id: 'EPA-2026-0001', type: 'dockets', attributes: {} },
+            { type: 'dockets', attributes: { docketId: 'FDA-2026-P-0002', title: null } },
+            { type: 'dockets', attributes: { title: 'No ID row' } },
+          ],
+        }),
+      );
+
+      const result = await newService().searchDockets(
+        { searchTerm: 'sparse', perPage: 25, page: 1 },
+        createMockContext(),
+      );
+
+      expect(result).toEqual({
+        totalCount: 2,
+        dockets: [
+          {
+            docketId: 'EPA-2026-0001',
+            title: '(untitled docket)',
+            docketType: null,
+            agencyId: null,
+            lastModifiedDate: null,
+          },
+          {
+            docketId: 'FDA-2026-P-0002',
+            title: '(untitled docket)',
+            docketType: null,
+            agencyId: null,
+            lastModifiedDate: null,
+          },
+        ],
+      });
+    });
+
+    it('throws internal invariant error without hitting the network when unkeyed', async () => {
+      configMock.regulationsGovApiKey = undefined;
+      const err = await newService()
+        .searchDockets({ searchTerm: 'PFAS', perPage: 25, page: 1 }, createMockContext())
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(McpError);
+      expect((err as McpError).code).toBe(JsonRpcErrorCode.InternalError);
+      expect(fetchSpy).not.toHaveBeenCalled();
     });
   });
 });

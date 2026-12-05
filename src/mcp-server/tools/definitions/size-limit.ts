@@ -42,6 +42,8 @@ export type SizedTool =
   | 'regulations_get_docket'
   | 'regulations_get_document'
   | 'regulations_list_open_comments'
+  | 'regulations_list_public_inspection'
+  | 'regulations_search_dockets'
   | 'regulations_search_rules';
 
 /**

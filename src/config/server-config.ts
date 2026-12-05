@@ -6,9 +6,9 @@
  * page size or text window is clamped or rejected.
  *
  * `REGULATIONS_GOV_API_KEY` is optional: the keyless core (Federal Register +
- * eCFR tools) is a complete deployment without it. The two Regulations.gov tools
- * enforce its presence per-call (an actionable `auth_required` error), so its
- * absence is a valid startup state, not a configuration failure.
+ * eCFR tools) is a complete deployment without it. The three Regulations.gov
+ * tools enforce its presence per-call (an actionable `auth_required` error), so
+ * its absence is a valid startup state, not a configuration failure.
  *
  * @module config/server-config
  */
@@ -23,7 +23,9 @@ const ServerConfigSchema = z.object({
   regulationsGovApiKey: z
     .string()
     .optional()
-    .describe('api.data.gov key for the Regulations.gov tools (get_docket, find_comments).'),
+    .describe(
+      'api.data.gov key for the Regulations.gov tools (search_dockets, get_docket, find_comments).',
+    ),
   federalRegisterBaseUrl: z
     .string()
     .url()
