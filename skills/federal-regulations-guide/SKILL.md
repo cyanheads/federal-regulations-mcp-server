@@ -4,14 +4,14 @@ description: Research rulemaking history, codified CFR text, and public comments
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Scope
 
-Use the Federal Register for published proposals, final rules, notices, and presidential documents; eCFR for codified regulatory text at a current or historical date; and Regulations.gov for docket records and public comments. A proposal or final-rule publication alone does not establish what the CFR says at the date being researched.
+Use the Federal Register for published proposals, final rules, notices, presidential documents, and pre-publication filings (`regulations_list_public_inspection`); eCFR for codified regulatory text at a current or historical date; and Regulations.gov for docket search, docket records, and public comments. A proposal or final-rule publication alone does not establish what the CFR says at the date being researched.
 
-Federal Register and eCFR research is keyless. Docket and comment retrieval needs REGULATIONS_GOV_API_KEY. Without it, continue with published documents, their embedded comment metadata, and CFR text; identify the comment evidence you could not inspect.
+Federal Register and eCFR research is keyless. Docket search, docket detail, and comment retrieval (`regulations_search_dockets`, `regulations_get_docket`, `regulations_find_comments`) need REGULATIONS_GOV_API_KEY. Without it, continue with published documents, public-inspection filings, embedded comment metadata, and CFR text; identify the docket and comment evidence you could not inspect.
 
 The server reads records. It neither submits comments nor downloads and parses attachment files. Statutes and court decisions require other sources.
 
@@ -19,15 +19,15 @@ The server reads records. It neither submits comments nor downloads and parses a
 
 | Handle | Obtain it from | Use it for |
 |:-------|:---------------|:-----------|
-| FR document number | documentNumber in regulations_search_rules or regulations_list_open_comments; frDocNum on a regulations_get_docket document | Open the publication with regulations_get_document, or locate its comments with regulations_find_comments |
+| FR document number | documentNumber in regulations_search_rules, regulations_list_open_comments, or regulations_list_public_inspection; frDocNum on a regulations_get_docket document | Open the publication with regulations_get_document (or locate its comments with regulations_find_comments); printed "FR Doc." / "FR Doc No:" prefixes are accepted. Public-inspection numbers may return not_found before publication |
 | Printed docket number | docketIds on Federal Register results or document detail | Find related Federal Register publications with regulations_search_rules; this is not necessarily a Regulations.gov docket ID |
 | RIN | regulationIdNumbers on Federal Register results or detail | Follow related rulemaking publications with regulations_search_rules |
 | Executive order number | presidential.number on a presidential document (proclamation and determination numbers appear there too) | Find the order itself with regulations_search_rules executive_order_number; a full-text query on the number matches every document that cites it |
-| Regulations.gov docket ID | regulationsGovDocketId on discovery results; docketId on regulations_get_document | Read the docket (search its documents with search_term) or list docket-wide comments |
+| Regulations.gov docket ID | regulations_search_dockets (including citizen petitions and nonrulemaking dockets absent from the Federal Register); regulationsGovDocketId on discovery results; docketId on regulations_get_document | Read the docket (search its documents with search_term) or list docket-wide comments |
 | Regulations.gov document ID | regulationsGovDocumentId on Federal Register results or detail; documentId in a docket | List comments on that document, or read its files and attachments with regulations_get_docket document_id |
-| Document object ID | objectId on a document in regulations_get_docket | List comments on that document; do not substitute a docket's or comment's object ID |
+| Document object ID | objectId on a document in regulations_get_docket | List comments on that document; never substitute a docket's or comment's object ID |
 | Comment ID | commentId in regulations_find_comments list results | Read that comment's body, status, and attachment URLs |
-| CFR location | cfrReferences supplies title and part; regulations_browse_cfr supplies sections and complete appendix identifiers | Read codified text with regulations_get_cfr_section |
+| CFR location | cfrReferences supplies title and part; regulations_browse_cfr lists a title's divisions, a division's parts, and a part's sections and complete appendix identifiers | Read codified text with regulations_get_cfr_section |
 | CFR version date | date on a row from regulations_browse_cfr versions mode | Read the text as it stood from that day with regulations_get_cfr_section date |
 
 ## Gates
@@ -40,7 +40,7 @@ The server reads records. It neither submits comments nor downloads and parses a
 
 4. **Finish the relevant text before quoting a conclusion from it.** Federal Register bodies and CFR reads return text windows. Follow the returned next offset when the answer depends on text beyond the window. A whole-part read does not inline appendix bodies. Single-section reads omit enclosing part, subpart, and subject-group Authority and Source notes; read the whole part when those notes matter.
 
-5. **Keep dates attached to conclusions.** Use the date returned with CFR text. Historical reads start in 2017, and current text can trail today's date. Do not substitute today's date for the title's available snapshot or infer earlier text outside coverage. A paragraph cite reads its whole section; inspect the requested paragraph within that text.
+5. **Keep dates and pending changes attached to conclusions.** Use the date returned with CFR text. Historical reads start in 2017, and current text can trail today's date; do not substitute today's date or infer text outside coverage. A paragraph cite reads its whole section; inspect the requested paragraph within that text. Check `notice` on every CFR read (`regulations_get_cfr_section` and `regulations://cfr/...`) for section- or appendix-specific eCFR `<XREF>` pending-amendment markers. Current numeric-part reads also return part-level `pendingRules` (published FR final rules effective after the served date; omitted on historical, alphanumeric-part, and chapter-appendix reads, and best-effort when the Federal Register fails — check `notice` before treating absence as none). Open a pending rule with `regulations_get_document` before attributing a part-level change to a specific section.
 
 6. **Resolve appendix names before reading them.** Copy the complete appendix identifier from regulations_browse_cfr or a whole-part read, including wording such as “Appendix A-1 to Part 50.” Include the returned part to keep the lookup scoped to the discovered location.
 
@@ -50,19 +50,19 @@ The server reads records. It neither submits comments nor downloads and parses a
 
 ### Trace a rulemaking into codified text
 
-Discover the publication with regulations_search_rules and open it with regulations_get_document. Follow its complete RIN or printed docket number to locate related proposals, final rules, corrections, or extensions. Verify each candidate's identity and substance rather than assuming similar titles establish a relationship. Use the affected CFR title and part to browse the relevant sections, then read the CFR snapshot needed for the question. Keep the published rule and codified text separately cited.
+Discover the publication with regulations_search_rules (or check pre-publication filings with keyless regulations_list_public_inspection — use its pre-publication pdfUrl/htmlUrl if regulations_get_document returns not_found before publication) and open it with regulations_get_document. Follow its complete RIN or printed docket number to locate related proposals, final rules, corrections, or extensions. Verify each candidate's identity and substance rather than assuming similar titles establish a relationship. Use the affected CFR title and part to browse the relevant sections, then read the CFR snapshot needed for the question. Keep the published rule and codified text separately cited.
 
 ### Work backward from a CFR requirement
 
-Search codified text with regulations_browse_cfr or start from a known cite. Read the section and, when needed, its enclosing Authority and Source notes. Take a Federal Register page citation together with the date printed beside it to regulations_search_rules. A cited page may fall inside a publication, and several publications can share a page; open the candidates before attributing the amendment. This server's page-citation lookup starts in 1994. Check the returned coverage notice before interpreting an unresolved older citation as evidence the publication is absent.
+Search codified text with regulations_browse_cfr, narrow a title to a division's parts by subtitle, chapter, or subchapter in structure mode when the part is unknown, or start from a known cite. Read the section and, when needed, its enclosing Authority and Source notes. Take a Federal Register page citation together with the date printed beside it to regulations_search_rules. A cited page may fall inside a publication, and several publications can share a page; open the candidates before attributing the amendment. This server's page-citation lookup starts in 1994. Check the returned coverage notice before interpreting an unresolved older citation as evidence the publication is absent.
 
 ### Find when codified text changed
 
 List a part's or one section's versions with regulations_browse_cfr in versions mode, then read an earlier text by passing a row's date to regulations_get_cfr_section. A removed row's date reads nothing, so use the previous row's date for the last text; a row dated before 2017 is the text in force when coverage begins and reads at the start of 2017. A source note's Federal Register cites omit editorial changes, so the versions list, not the note, is the record of when the text changed.
 
-### Assess public comments
+### Assess public comments and nonrulemaking dockets
 
-For one known publication, regulations_find_comments can resolve its FR number directly. Use regulations_get_docket when the task needs supporting materials, several rule documents, or the wider docket context. Compare the Federal Register document's embedded supporting list with its reported total before treating it as complete; an unknown total establishes no completeness. Follow the docket to retrieve additional supporting materials. In a large docket, find a supporting document by search_term and open its download URLs and attachments with document_id. Select the relevant document handles or the docket-wide scope, then open comment details and relevant attachments. An attachment listed with no downloadable file is withheld for the reason it states; report it as unread rather than describing its content. State which scope, filters, and records support the assessment; do not treat an initial page as representative of the entire corpus.
+For citizen petitions, guidance folders, or nonrulemaking dockets that never publish in the Federal Register, discover the docket with keyed regulations_search_dockets and pass its docketId to regulations_get_docket or regulations_find_comments (never pass a docket objectId as document_object_id). For one known publication, regulations_find_comments can resolve its FR number directly. Use regulations_get_docket when the task needs supporting materials, several rule documents, or the wider docket context. Compare the Federal Register document's embedded supporting list with its reported total before treating it as complete; an unknown total establishes no completeness. Follow the docket to retrieve additional supporting materials. In a large docket, find a supporting document by search_term and open its download URLs and attachments with document_id. Select the relevant document handles or the docket-wide scope, then open comment details and relevant attachments. An attachment listed with no downloadable file is withheld for the reason it states; report it as unread rather than describing its content. State which scope, filters, and records support the assessment; do not treat an initial page as representative of the entire corpus.
 
 ### Retrieve a large result set
 

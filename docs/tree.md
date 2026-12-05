@@ -1,6 +1,6 @@
 # federal-regulations-mcp-server - Directory Structure
 
-Generated on: 2026-11-13 16:22:37
+Generated on: 2026-12-05 18:12:47
 
 ```text
 federal-regulations-mcp-server/
@@ -173,8 +173,10 @@ federal-regulations-mcp-server/
 │   │           ├── get-document.tool.ts
 │   │           ├── index.ts
 │   │           ├── list-open-comments.tool.ts
+│   │           ├── list-public-inspection.tool.ts
 │   │           ├── paging.ts
 │   │           ├── presidential-schema.ts
+│   │           ├── search-dockets.tool.ts
 │   │           ├── search-rules.tool.ts
 │   │           └── size-limit.ts
 │   ├── services/
@@ -255,8 +257,10 @@ federal-regulations-mcp-server/
 │   │   ├── get-document.tool.test.ts
 │   │   ├── list-open-comments-window.test.ts
 │   │   ├── list-open-comments.tool.test.ts
+│   │   ├── list-public-inspection.tool.test.ts
 │   │   ├── markdown-formatting.test.ts
 │   │   ├── paging.test.ts
+│   │   ├── search-dockets.tool.test.ts
 │   │   ├── search-rules-citation.test.ts
 │   │   ├── search-rules.tool.test.ts
 │   │   └── size-limit.test.ts

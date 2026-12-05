@@ -12,22 +12,24 @@ US federal regulatory law as one workflow server over three official sources: th
 |:-----|:------------|:-----------|:--------------|:------------|
 | `regulations_search_rules` | The 80% entry point. Search the Federal Register for proposed rules, final rules, notices, and presidential documents — filter by agency, document type, date range, topic, CFR part, printed docket number, RIN, EO 12866 significance, effective date, and for presidential documents the executive order number, subtype, president, and signing date, ranked by relevance or date; or resolve a page cite to its document. | `query`, `type`, `agencies`, `published_after`, `published_before`, `cfr_title`, `cfr_part`, `docket_id`, `rin`, `citation`, `citation_date`, `significant`, `effective_after`, `effective_before`, `executive_order_number`, `presidential_document_type`, `president`, `signed_after`, `signed_before`, `order`, `per_page`, `page` | Federal Register · keyless | `readOnlyHint`, `openWorldHint` |
 | `regulations_get_document` | Fetch one Federal Register document by FR number: metadata, agencies, RIN, effective/comment dates, EO 12866 significance and presidential-document identifiers, the cross-source handles (docket ID, affected CFR parts) that chain into the comment and codified-text tools, and on request a bounded, resumable window of the plain-text body. | `document_number`, `include_full_text`, `offset`, `max_chars` | Federal Register · keyless | `readOnlyHint`, `idempotentHint` |
-| `regulations_browse_cfr` | List the CFR titles, a title's chapters, or every section and appendix in a part (flattened, paged) to discover what exists before fetching section text, full-text-search the codified CFR for sections matching a phrase, one row per section, or list the dates a part's or one section's text changed (`versions`). | `mode`, `title`, `part`, `section`, `query`, `date`, `changed_since`, `page`, `per_page` | eCFR · keyless | `readOnlyHint`, `openWorldHint` |
-| `regulations_get_cfr_section` | Read the codified text at a CFR location via eCFR — a section, a whole part, or an appendix — current or as of a past date, as one bounded, resumable window of text. "What does 40 CFR 50.1 say today / as of 2019-01-01?" | `title`, `part`, `section`, `appendix`, `date`, `offset`, `max_chars` | eCFR · keyless | `readOnlyHint`, `idempotentHint` |
+| `regulations_browse_cfr` | List the CFR titles, a title's top-level divisions, a division's parts (`subtitle`/`chapter`/`subchapter`, flattened and paged), or every section and appendix in a part (flattened, paged) to discover what exists before fetching section text, full-text-search the codified CFR for sections matching a phrase, one row per section, or list the dates a part's or one section's text changed (`versions`). | `mode`, `title`, `subtitle`, `chapter`, `subchapter`, `part`, `section`, `query`, `date`, `changed_since`, `page`, `per_page` | eCFR · keyless | `readOnlyHint`, `openWorldHint` |
+| `regulations_get_cfr_section` | Read the codified text at a CFR location via eCFR — a section, a whole part, or an appendix — current or as of a past date, as one bounded, resumable window of text, relaying `<XREF>` pending-amendment markers in `notice` and listing upcoming part-level Federal Register final rules in `pendingRules` on current numeric-part reads. "What does 40 CFR 50.1 say today / as of 2019-01-01?" | `title`, `part`, `section`, `appendix`, `date`, `offset`, `max_chars` | eCFR · keyless | `readOnlyHint`, `idempotentHint` |
+| `regulations_search_dockets` | Search Regulations.gov dockets by full-text term, agency acronym, and docket type (`Rulemaking` or `Nonrulemaking`), discovering citizen petitions and nonrulemaking dockets absent from the Federal Register alongside rulemaking dockets. | `search_term`, `agency_id`, `docket_type`, `per_page`, `page` | Regulations.gov · **key required** | `readOnlyHint`, `openWorldHint` |
 | `regulations_get_docket` | Pull a rulemaking docket from Regulations.gov by docket ID (e.g. `EPA-HQ-OAR-2025-0194`): docket metadata plus the documents filed in it (NPRM, final rule, supporting materials), searchable by text; or read one document by ID for its file download URLs and attachments. | `docket_id`, `document_id`, `search_term`, `document_types`, `per_page`, `page` | Regulations.gov · **key required** | `readOnlyHint`, `idempotentHint` |
 | `regulations_find_comments` | Fetch public comments on a Federal Register document or a docket from Regulations.gov, resolving comment bodies and flagging when the substance lives in an attachment. The unique corpus — what citizens and organizations actually submitted. | `docket_id`, `document_object_id`, `fr_document_number`, `comment_id`, `search_term`, `posted_after`, `posted_before`, `per_page`, `page` | Regulations.gov · **key required** | `readOnlyHint`, `openWorldHint` |
 | `regulations_list_open_comments` | Tracking tool: documents currently open for public comment — proposed rules and comment-requesting final rules by default, notices on request — soonest closing first, filterable by agency and topic. "What can I still weigh in on?" Federal Register's open-comment window is the spine; each row carries the Regulations.gov IDs, comment count, and comment URL the FR embeds. | `query`, `type`, `agencies`, `closing_before`, `per_page`, `page` | Federal Register · keyless | `readOnlyHint`, `openWorldHint` |
+| `regulations_list_public_inspection` | List Federal Register documents filed for public inspection before formal publication (current or a historical federal business day), filtered and paged locally by query, agency, document type, and regular vs. special filing. | `date`, `query`, `agencies`, `type`, `special_filing`, `per_page`, `page` | Federal Register · keyless | `readOnlyHint`, `openWorldHint` |
 
-7 tools. Tools 1–4 and 7 work with **no key** (keyless core); tools 5–6 require `REGULATIONS_GOV_API_KEY` and fail with an actionable `auth_required` contract error when it is absent. Tool 7 runs keyless on the Federal Register, comment counts included — they are embedded in the Federal Register documents.
+9 tools. Tools 1–4 and 8–9 work with **no key** (keyless core); tools 5–7 (`search_dockets`, `get_docket`, `find_comments`) require `REGULATIONS_GOV_API_KEY` and fail with an actionable `auth_required` contract error when it is absent. Tool 8 runs keyless on the Federal Register, comment counts included — they are embedded in the Federal Register documents.
 
 ### Resources
 
 | URI Template | Description | Pagination |
 |:-------------|:------------|:-----------|
-| `regulations://document/{documentNumber}` | A single Federal Register document (same payload as `regulations_get_document`, metadata + cross-source handles, full text omitted). Stable-URI context injection. | No |
-| `regulations://cfr/{title}/{part}/{section}` | Codified text of a current CFR section (same payload as `regulations_get_cfr_section` at the current date and its default window; the section resolves the same way). | No |
+| `regulations://document/{documentNumber}` | A single Federal Register document (same payload as `regulations_get_document`, metadata + cross-source handles, full text omitted; accepts printed `FR Doc.` prefixes). Stable-URI context injection. | No |
+| `regulations://cfr/{title}/{part}/{section}` | Codified text of a current CFR section (same payload as `regulations_get_cfr_section` at the current date and its default window; the section resolves the same way, relaying `<XREF>` pending-amendment markers in `notice` and `pendingRules` on numeric parts). | No |
 
-Both resources mirror a tool's `get` output for clients that support injectable context; every datum is reachable through the tool surface, so tool-only clients lose nothing. Each declares the reasons its own path can raise — `not_found` and `upstream_unavailable` — with hints scoped to what a URI template can address (the CFR-section hint names sections and drops the tool's appendix clause, since an appendix identifier is prose and has no path segment). Both share their tool's service call, so declaring nothing would emit the service's reason with no hint behind it. Resource failures arrive at the JSON-RPC level (`error.data.reason`) rather than inside a result envelope.
+Both resources mirror a tool's `get` output for clients that support injectable context; every datum is reachable through the tool surface, so tool-only clients lose nothing. `createApp({ decodeResourceParams: true })` percent-decodes URI template variables once before `params` schema validation, so encoded values such as `FR%20Doc.%202024-07773` and `%C2%A7%20141.61` arrive decoded without per-resource decoding helpers. Each declares the reasons its own path can raise — `not_found` and `upstream_unavailable` (plus `conflicting_title` on the CFR resource) — with hints scoped to what a URI template can address (the CFR-section hint names sections and drops the tool's appendix clause, since an appendix identifier is prose and has no path segment). Both share their tool's service call, so declaring nothing would emit the service's reason with no hint behind it. Resource failures arrive at the JSON-RPC level (`error.data.reason`) rather than inside a result envelope.
 
 ### Prompts
 
@@ -49,9 +51,9 @@ It is a **multi-source workflow server**, not three API wrappers. The agent sees
 
 ## Requirements
 
-- **Three sources, three auth states.** Federal Register (keyless), eCFR (keyless), Regulations.gov v4 (free `api.data.gov` key via the `X-Api-Key` header). The keyless core (FR + eCFR, tools 1–4 + 7) is a complete, hostable product on its own; the Regulations.gov leg (dockets + comments) layers on top.
+- **Three sources, three auth states.** Federal Register (keyless), eCFR (keyless), Regulations.gov v4 (free `api.data.gov` key via the `X-Api-Key` header). The keyless core (FR + eCFR, tools 1–4 + 8–9) is a complete, hostable product on its own; the Regulations.gov leg (docket search + dockets + comments) layers on top.
 - **Single shared `api.data.gov` key** for the Regulations.gov leg — same hosting pattern as `congressgov`/`census`, not per-user. Stays hostable. 1,000 requests/hour per key.
-- **Keyless tools never require the key.** The two keyed tools (`get_docket`, `find_comments`) must detect a missing key and return an actionable `auth_required` error naming the env var and the signup URL — not a generic 401 passthrough or a silent empty result. `list_open_comments` needs no key: the comment counts and Regulations.gov IDs it shows are embedded in the Federal Register documents, and `keyed` only says whether the Regulations.gov tools can follow up.
+- **Keyless tools never require the key.** The three keyed tools (`search_dockets`, `get_docket`, `find_comments`) must detect a missing key and return an actionable `auth_required` error naming the env var and the signup URL — not a generic 401 passthrough or a silent empty result. `list_open_comments` needs no key: the comment counts and Regulations.gov IDs it shows are embedded in the Federal Register documents, and `keyed` only says whether the Regulations.gov tools can follow up.
 - **eCFR codified full text is mirrored, not paginated live** (see Services → eCFR mirror). The Federal Register search/document data and the Regulations.gov docket/comment data stay live — they are volatile (the FR publishes daily; comments arrive continuously) and, for Regulations.gov, key-rate-limited.
 - **Pagination truncation is surfaced, never silent** (see Tool Detail → The paging contract). The Federal Register serves 50 pages (up to 5,000 records with per_page=100); Regulations.gov serves 40 (up to 10,000 records at 250). When a result set is larger than the pages reach, the tool says so and tells the agent how to narrow; a page past the end names the last page rather than reading as "nothing matched".
 - **Comment bodies can be attachment-only.** An empty body or a recognized short cover note accompanied by attachments is flagged so the agent knows to read the files. Substantive inline text stays intact, and a false flag does not establish that the attachments add no evidence.
@@ -66,9 +68,9 @@ It is a **multi-source workflow server**, not three API wrappers. The agent sees
 
 | Service | Wraps | Auth | Used By |
 |:--------|:------|:-----|:--------|
-| `FederalRegisterService` | Federal Register API v1 (`federalregister.gov/api/v1`) | none | `search_rules`, `get_document`, `list_open_comments` |
+| `FederalRegisterService` | Federal Register API v1 (`federalregister.gov/api/v1`) | none | `search_rules`, `get_document`, `list_open_comments`, `list_public_inspection`, plus `get_cfr_section` / `cfr-section` resource (`pendingRules`) |
 | `EcfrService` | eCFR API (`ecfr.gov/api`) — versioner + search + admin | none | `browse_cfr`, `get_cfr_section`, eCFR mirror sync |
-| `RegulationsGovService` | Regulations.gov API v4 (`api.regulations.gov/v4`) | `X-Api-Key` | `get_docket`, `find_comments` |
+| `RegulationsGovService` | Regulations.gov API v4 (`api.regulations.gov/v4`) | `X-Api-Key` | `search_dockets`, `get_docket`, `find_comments` |
 
 Each source is its own service with independent base URL, auth, retry, and rate-limit handling. Tools compose across services internally; the agent never sees the service boundary. Init/accessor pattern (`getFederalRegisterService()` etc.), constructed in `setup()`.
 
@@ -99,7 +101,7 @@ Each definition's `errors[]` is its advertised failure surface: a caller switche
 
 **Every reason declared on this surface is raised, and it is attached wherever the failure is first known.** Two places qualify, covering different failures:
 
-- **The handler**, via `ctx.fail(reason, …)` — for anything decided from the inputs, or from a value a service returned: `conflicting_target`, `conflicting_title`, `location_required`, `target_required`, `multiple_targets`, `query_required`, `title_required_for_part`, `versions_scope_required`, `type_conflict`, the `auth_required` its `hasKey()` gate raises, `date_out_of_range` on the read tool, the `not_found` a service reports by returning `null` (`getSectionText`, `getAppendixText`, `resolveFrDocument`), the `not_found` for a `find_comments` ID shaped like no Regulations.gov ID, and `filter_requires_list_mode` / `date_range_inverted` on the list filters.
+- **The handler**, via `ctx.fail(reason, …)` — for anything decided from the inputs, or from a value a service returned: `conflicting_target`, `conflicting_title`, `location_required`, `target_required`, `multiple_targets`, `query_required`, `title_required_for_part`, `invalid_division_scope`, `versions_scope_required`, `type_conflict`, the `auth_required` its `hasKey()` gate raises, `date_out_of_range` on the read tool, the `not_found` a service reports by returning `null` (`getSectionText`, `getAppendixText`, `resolveFrDocument`), the `not_found` for a `find_comments` ID shaped like no Regulations.gov ID, and `filter_requires_list_mode` / `date_range_inverted` on the list filters.
 - **The service**, by putting `reason` in the thrown error's `data` — for anything decided from an upstream response, which no handler sees. The handler factory fills the calling definition's declared `recovery` for that reason, so one service throw carries each tool's own hint, and adds nothing where the caller declares none. This is how `rate_limited`, the `auth_required` a rejected key produces, the Regulations.gov `not_found` (404, and the 400 that reports an unparseable ID), the search `date_out_of_range`, `title_not_found`, the Federal Register `not_found`, and `upstream_unavailable` reach the wire.
 
 **`auth_required` is the one reason both places raise, because the failure has two shapes.** The `hasKey()` gate names a key that was never configured; a key that *is* configured and rejected by Regulations.gov is the same problem one step further on, and the declared recovery — set a working key — is the answer to both. Only the gate used to say so: a rejected key came back as a bare `Forbidden` with nothing to switch on, for exactly the case the recovery was written for. api.data.gov answers a key it will not accept with 403 (`API_KEY_INVALID`, and `API_KEY_MISSING` for a request carrying none) and reserves 401 for the same class, so the service raises the reason on either status, as `Unauthorized` — the code both tools declare `auth_required` against, not the `Forbidden` a 403 maps to. That is the same trade `withUpstreamReason` makes for a `Timeout`: a contract naming a code the wire contradicts is the defect, and the status it lost survives in the message, which is also the only thing separating the two shapes. The upstream body is deliberately *not* captured on this branch — a rejected-credential response is the one place an upstream tends to echo what it was sent.
@@ -171,7 +173,7 @@ The `sync` ingester walks the eCFR `/versioner/v1/titles.json` list, then per ti
 
 **Readiness + live fallback.** The mirror read path (`get_cfr_section`, `browse_cfr` in `search` mode) gates on `await mirror.ready()` (true once a full init has *ever* completed, even mid-refresh). When not ready (cold, never-completed init), both tools **fall back to the live eCFR API** — the versioner `/full/` endpoint for section text, the `/search/v1/results` endpoint for full-text search — so the server is useful before the mirror finishes and during a failed refresh. This keeps the keyless core functional on a fresh deploy.
 
-**The rows have a version, and a stale index is not served.** The columns are stable but their *contents* depend on the ingester that wrote them, and a database on disk outlives the code that produced it — an upgraded server pointed at an older index would keep serving wrong rows with no outward sign. So the ingester stamps an `ingest_version` into `cfr_mirror_meta`, and `mirrorReady()` reports false when the stored value is below the current one (including when it is absent, which is every index built before the marker). Every read path already has a live-eCFR fallback for a cold mirror and takes the same route here; `mirror:verify` prints a warning naming `mirror:refresh` as the fix. Version 2: a section's part comes from its enclosing `<DIV5 TYPE="PART">` instead of the section number cut at its first dot, which filed 14 CFR 241's dotless sections under parts named after the section. Version 3: `body_text` carries the `<CITA>` source citation and the figure references the extractor now emits. Version 4: `body_text` renders super/subscripts as `^x`/`_x`, footnote markers as `[n]`, and `<AC>` diacritics and `<E T="7503">` overlines as combining marks, drops the stray space after an inline element, and keeps a section's `<SECAUTH>` and `<APPRO>` (24% of sections across a 23-document sample). What separates a bump from mere staleness is whether the stored row contradicts what the read tool says it holds — a row without its citation answers a cite with different text than the live path returns for that same cite (41% of sections across four whole titles), and the tool's `bodyText` contract states the citation is there, so the row is wrong rather than behind.
+**The rows have a version, and a stale index is not served.** The columns are stable but their *contents* depend on the ingester that wrote them, and a database on disk outlives the code that produced it — an upgraded server pointed at an older index would keep serving wrong rows with no outward sign. So the ingester stamps an `ingest_version` into `cfr_mirror_meta`, and `mirrorReady()` reports false when the stored value is below the current one (including when it is absent, which is every index built before the marker). Every read path already has a live-eCFR fallback for a cold mirror and takes the same route here; `mirror:verify` prints a warning naming `mirror:refresh` as the fix. Version 2: a section's part comes from its enclosing `<DIV5 TYPE="PART">` instead of the section number cut at its first dot, which filed 14 CFR 241's dotless sections under parts named after the section. Version 3: `body_text` carries the `<CITA>` source citation and the figure references the extractor now emits. Version 4: `body_text` renders super/subscripts as `^x`/`_x`, footnote markers as `[n]`, and `<AC>` diacritics and `<E T="7503">` overlines as combining marks, drops the stray space after an inline element, and keeps a section's `<SECAUTH>` and `<APPRO>` (24% of sections across a 23-document sample). Version 5: per-section `<XREF>` pending-amendment markers are persisted in the auxiliary table `cfr_section_xrefs` (`(id, title, position, text)` with primary key `(id, position)` and index on `title`, created idempotently alongside `cfr_part_index` and `cfr_mirror_meta` at sync start and rewritten per title in the same transaction) and returned by `mirrorGetSection` so mirror and live single-section reads emit the same pending-amendment notices; pre-v5 stores stay stale until `mirror:refresh` populates them. What separates a bump from mere staleness is whether the stored row contradicts what the read tool says it holds — a row without its citation answers a cite with different text than the live path returns for that same cite (41% of sections across four whole titles), and the tool's `bodyText` contract states the citation is there, so the row is wrong rather than behind.
 
 The stamp certifies the rows, so it is written only once a run has re-derived **every title the index holds** — not merely when the title loop ends. A run abandoned halfway, one narrowed by `ECFR_MIRROR_TITLES`, and one that skipped a title on a failed fetch each leave rows behind that this ingester never wrote, and stamping over them would certify exactly the wrong data as current. A run that leaves a title untouched logs which one and leaves the index stale.
 
@@ -195,7 +197,7 @@ A re-ingest also has to *remove* what it no longer writes. Row IDs are `title:pa
 
 | Env Var | Required | Description |
 |:--------|:---------|:------------|
-| `REGULATIONS_GOV_API_KEY` | No (keyless core works without it) | `api.data.gov` key for `get_docket` and `find_comments`. Free at https://api.data.gov/signup/. Without it, those two tools return `auth_required`. `list_open_comments` always reads the keyless Federal Register, including its embedded comment counts. |
+| `REGULATIONS_GOV_API_KEY` | No (keyless core works without it) | `api.data.gov` key for `search_dockets`, `get_docket`, and `find_comments`. Free at https://api.data.gov/signup/. Without it, those three tools return `auth_required`. `list_open_comments` always reads the keyless Federal Register, including its embedded comment counts. |
 | `FEDERAL_REGISTER_BASE_URL` | No | Override the Federal Register API base. Default `https://www.federalregister.gov/api/v1`. |
 | `ECFR_BASE_URL` | No | Override the eCFR API base. Default `https://www.ecfr.gov/api`. |
 | `REGULATIONS_GOV_BASE_URL` | No | Override the Regulations.gov API base. Default `https://api.regulations.gov/v4`. |
@@ -215,19 +217,19 @@ Adding `REGULATIONS_GOV_API_KEY` (and any other env var) requires the matching e
 
 ### The paging contract
 
-`regulations_search_rules`, `regulations_get_docket`, and `regulations_find_comments` list mode page the same way, through `pageSpan()` in `src/mcp-server/tools/definitions/paging.ts`, in the shape `regulations_list_open_comments` already used. `total` is `totalCount`, or `documentCount` on `get_docket`; the ceiling is the last page the upstream serves.
+`regulations_search_rules`, `regulations_search_dockets`, `regulations_get_docket`, and `regulations_find_comments` list mode page the same way, through `pageSpan()` in `src/mcp-server/tools/definitions/paging.ts`, in the shape `regulations_list_open_comments` already used. `total` is `totalCount`, or `documentCount` on `get_docket`; the ceiling is the last page the upstream serves.
 
 Every `per_page` below, and `max_chars` on the two text-window reads, passes through `src/mcp-server/tools/definitions/size-limit.ts` (the field schema, the clamp, its notice, and its counter; `tests/tools/size-limit.test.ts` is its seam). `totalPages`, `nextPage`, `cap`, `truncated`, the past-end notice, and the `fullTextNextOffset` / `bodyTextNextOffset` windows all follow the applied size, not the requested one.
 
 | Size | Floor | Ceiling | Default |
 |---|---|---|---|
 | `search_rules` `per_page` | 2 | 100 | 20 |
-| `list_open_comments` `per_page` | 1 | 100 | 20 |
+| `list_open_comments` / `list_public_inspection` `per_page` | 1 | 100 | 20 |
 | `browse_cfr` `per_page` | 1 | 50 | 20 |
-| `get_docket` / `find_comments` `per_page` | 5 | 250 | 25 |
+| `search_dockets` / `get_docket` / `find_comments` `per_page` | 5 | 250 | 25 |
 | `get_document` / `get_cfr_section` `max_chars` | 1 | 200,000 | 64,000 (applied in the handler, not a schema default) |
 
-Above its ceiling a size is served at the ceiling and the response's `notice` leads with `Requested per_page 101; applied per_page 100, the largest this tool serves.` (raw numbers, no separators, so they paste back; `max_chars` reads the same). Any other notice on the call — past-end, truncation, empty result, cite rewrite, hierarchy fallback — follows it in the same string. A clamp writes a `ctx.log` info line (`Clamped per_page` / `Clamped max_chars`, with `tool`, `requested`, `applied`) and adds 1 to the counter `regulations.size.clamps` (unit `{clamps}`, attribute `mcp.tool.name`). It applies only where the size is used: `browse_cfr` in search mode, a part's listing, and versions mode, not the unpaged structure listings; `get_docket` and `find_comments` in list mode, not detail. A floor, a fraction, or a non-number still rejects (`Send per_page as a whole number.`).
+Above its ceiling a size is served at the ceiling and the response's `notice` leads with `Requested per_page 101; applied per_page 100, the largest this tool serves.` (raw numbers, no separators, so they paste back; `max_chars` reads the same). Any other notice on the call — past-end, truncation, empty result, cite rewrite, hierarchy fallback — follows it in the same string. A clamp writes a `ctx.log` info line (`Clamped per_page` / `Clamped max_chars`, with `tool`, `requested`, `applied`) and adds 1 to the counter `regulations.size.clamps` (unit `{clamps}`, attribute `mcp.tool.name`). It applies only where the size is used: `browse_cfr` in search mode, a division- or part-filtered structure listing, and versions mode, not the unpaged top-level structure listings; `get_docket` and `find_comments` in list mode, not detail. A floor, a fraction, or a non-number still rejects (`Send per_page as a whole number.`).
 
 | Signal | Rule |
 |---|---|
@@ -287,7 +289,7 @@ page: z.number().int().min(1).max(50).optional().default(1)
   results: Array<{
     documentNumber: string,           // chaining → regulations_get_document
     title: string,
-    type: string,                     // "Proposed Rule" | "Final Rule" | "Notice" | "Presidential Document"
+    type: string,                     // "Proposed Rule" | "Rule" | "Notice" | "Presidential Document"
     abstract: string | null,
     publicationDate: string,          // ISO 8601
     citation: string | null,          // "89 FR 49101"; null where the FR records no pages (most of 1994)
@@ -364,8 +366,8 @@ Fetch one Federal Register document by its FR document number — full metadata 
 
 **Input schema:**
 ```ts
-document_number: frDocumentNumber()   // FR_DOCUMENT_NUMBER_PATTERN, shared with the document resource and find_comments
-  .describe('Federal Register document number, as regulations_search_rules returns it in documentNumber: "2024-07773" from 2010 on, older and correction numbers like "98-1572", "E9-25990", or "C1-2009-30484".'),
+document_number: frDocumentNumber()   // FR_DOCUMENT_NUMBER_PATTERN (with FR Doc. / FR Doc No: prefix stripped), shared with the document resource and find_comments
+  .describe('Federal Register document number, as regulations_search_rules returns it in documentNumber: "2024-07773" from 2010 on, older and correction numbers like "98-1572", "E9-25990", or "C1-2009-30484". Leading printed prefixes such as "FR Doc.", "FR Doc. No.", or "FR Doc No:" are accepted and stripped.'),
 include_full_text: z.boolean().optional()
   .describe('When true, inline one window of the document body as plain text (see offset and max_chars). Omitted, the body URLs alone come back unless offset or max_chars is passed.'),
 offset: z.number().int().min(0).optional()
@@ -440,7 +442,7 @@ max_chars: maxCharsInput(MAX_CHARS_LIMIT, (bounds) => `Most body characters to r
 | letter + 1–2 digits, `-N` | `E9-25990`, `X94-100621` | 1994–2010, 2026 |
 | letter + digit, `-YYYY-N` | `C1-2009-30484` | 2010– |
 
-A lowercase letter prefix is accepted and uppercased before the request, since both upstreams serve only the uppercase form (the Federal Register 404s `e9-25990`; Regulations.gov's `filter[frDocNum]` is case-sensitive). A number that fails the pattern — a Regulations.gov document ID, `90 FR 12345`, a trailing space — is rejected by the input schema, so it is an `InvalidParams` naming the field rather than a contract reason.
+A lowercase letter prefix is accepted and uppercased before the request, since both upstreams serve only the uppercase form (the Federal Register 404s `e9-25990`; Regulations.gov's `filter[frDocNum]` is case-sensitive). `frDocumentNumber()` also strips printed Federal Register filing-line prefixes (`FR Doc.`, `FR Doc. No.`, `FR Doc No:`, matched case-insensitively via anchored `FR_DOC_PREFIX` in `z.preprocess`) before validating against `FR_DOCUMENT_NUMBER_PATTERN`, keeping the advertised JSON Schema `type` and `pattern` unchanged on `tools/list`. Because `createApp({ decodeResourceParams: true })` decodes URI template parameters once before validation, `regulations://document/FR%20Doc.%202024-07773` resolves identically. A number that fails the pattern — a Regulations.gov document ID, `90 FR 12345`, a trailing space — is rejected by the input schema, so it is an `InvalidParams` naming the field rather than a contract reason.
 
 *Decision:* the pattern admits all five shapes rather than only the post-2010 `YYYY-N`, because `regulations_search_rules` returns every shape as `documentNumber` and a result must open with the tool it points to. The old pattern rejected every document from 1994–2009 plus every correction.
 
@@ -448,7 +450,7 @@ A lowercase letter prefix is accepted and uppercased before the request, since b
 
 ### 3. `regulations_browse_cfr`
 
-Three modes over the eCFR. `structure` lists the 50 titles, a title's top-level divisions (chapters or subtitles), or — with a title and part — every section and appendix in the part, flattened and paged, to discover what exists when the exact cite is unknown. `search` runs a full-text query across the codified CFR and returns matching sections with their hierarchy path, one row per section, paged. `versions` lists the dates a part's or one section's text changed, or what changed across a title since a date. All three feed `regulations_get_cfr_section`; a version row's `date` reads that version.
+Three modes over the eCFR. `structure` lists the 50 titles, a title's top-level divisions (chapters or subtitles), every `part` under optional `subtitle`, `chapter`, and/or `subchapter` filters (flattened and paged), or — with a title and part — every section and appendix in the part, flattened and paged, to discover what exists when the exact cite is unknown. `search` runs a full-text query across the codified CFR and returns matching sections with their hierarchy path, one row per section, paged. `versions` lists the dates a part's or one section's text changed, or what changed across a title since a date. All three feed `regulations_get_cfr_section`; a version row's `date` reads that version.
 
 **API:** `structure` → eCFR `/versioner/v1/titles.json` (the 50 titles) and `/versioner/v1/structure/{date}/title-{n}.json` (one title's tree). `versions` → `/versioner/v1/versions/title-{n}.json` (below). `search` → the mirror's FTS5 index when it holds every title the request covers at that title's latest issue, otherwise eCFR `/search/v1/results`. Both confirmed live; the search API returns `type`, `hierarchy`, two parallel heading maps, `full_text_excerpt`, `score`, and per-version `starts_on`/`ends_on`. The heading maps are not interchangeable — `hierarchy_headings` holds each level's structural label (`Part 51`, `§ 51.190`) and `headings` holds its name (`Ambient air quality monitoring requirements.`), so the hit's `heading` comes off `headings` and its `hierarchyPath` takes the part's name from the same map; and a `type: "Appendix"` hit carries no `hierarchy.section` at all, identifying itself through `hierarchy.appendix`. Its scope filters are `hierarchy[title]` and `hierarchy[part]` (a `conditions[…]` parameter is rejected outright; `hierarchy[part]` with no `hierarchy[title]` is refused with `{"title":["must be specified if specifying hierarchy"]}`, and part matching is exact and case-sensitive — `1203a` hits where `1203A` and `058` silently return zero). It indexes every *version* of every section — so a query must carry a `date` to select the versions in effect that day, or it matches superseded text alongside current text. Even dated it answers one hit per version: each amendment and cross-reference change is its own hit (`meta.description` reads "Changes to sections matching …"), every one with `ends_on: null` — `lead service line` in title 40 answers 151 hits covering 95 distinct sections and appendices. No parameter restricts it to one hit per section (probed live: `current`, `current_only`, `latest`, `version`, `collapse`, `distinct`, `group_by`, and `change_types[]` are unpermitted; `order` and `paginate_by` change nothing; `/counts/hierarchy` stops at subject groups). Paging is 1-based `page` over `per_page`; `total_count` stops at 10,000 and a page reaching past the 10,000th hit answers 400 `can only paginate through 10,000 results`, while a page past the last answers 200 with no results. Coverage starts 2017-01-03 and ends at `meta.date` on the titles document, which is what an undated "current" search pins to.
 
@@ -457,9 +459,15 @@ Three modes over the eCFR. `structure` lists the 50 titles, a title's top-level 
 mode: z.enum(['structure', 'search', 'versions'])
   .describe('"structure": list titles, a title\'s top-level divisions, or a part\'s sections and appendices, to find a cite. "search": full-text search the codified CFR for sections matching a phrase. "versions": list the dates a part\'s or section\'s text changed (title plus part or changed_since).'),
 title: z.number().int().min(1).max(50).optional()
-  .describe('CFR title number (1–50). Structure mode: omit to list all 50 titles; provide it alone to list the title\'s top-level divisions (chapters, or subtitles) — not the parts beneath them — or with part to list that part. Search mode: optional filter restricting matches to that title — e.g. 40 for environmental rules, 21 for food and drugs. Versions mode: required, with part or changed_since.'),
+  .describe('CFR title number (1–50). Structure mode: omit to list all 50 titles; provide it alone to list the title\'s top-level divisions (chapters, or subtitles); pair with subtitle, chapter, and/or subchapter to list matching parts; or pair with part to list that part\'s sections and appendices. Search mode: optional filter restricting matches to that title — e.g. 40 for environmental rules, 21 for food and drugs. Versions mode: required, with part or changed_since.'),
+subtitle: z.string().optional()
+  .describe('Structure mode: list parts under this subtitle within the title (e.g. "A", "Subtitle A", "Subt. B"). Matched case-insensitively after stripping an optional prefix; blank counts as omitted. Requires title and cannot be combined with part; ignored in search and versions modes.'),
+chapter: z.string().optional()
+  .describe('Structure mode: list parts under this chapter within the title — Roman or Arabic numerals (e.g. "XVII", "Chapter XVII", "Ch. I", "1"). Matched case-insensitively after stripping an optional prefix; blank counts as omitted. Requires title and cannot be combined with part; ignored in search and versions modes.'),
+subchapter: z.string().optional()
+  .describe('Structure mode: list parts under this subchapter within the title (e.g. "D", "Subchapter D", "Subch. A"). Combine with subtitle or chapter when a title repeats subchapter letters across divisions. Requires title and cannot be combined with part; ignored in search and versions modes.'),
 part: z.string().optional()
-  .describe('CFR part within the title, in every mode — structure mode lists every section and appendix in the part, flattened and paged by page/per_page; search mode restricts matches to text inside that part; versions mode lists the part\'s versions, appendices included. Requires title; a part on its own is rejected. Parts can be alphanumeric ("1203a", "16A") and are matched exactly once a leading "Part" or "Pt." is dropped, so pass the identifier as eCFR writes it — "58" ("Part 58" also reads as 58), not "058".'),
+  .describe('CFR part within the title, in every mode — structure mode lists every section and appendix in the part, flattened and paged by page/per_page (cannot be combined with subtitle, chapter, or subchapter); search mode restricts matches to text inside that part; versions mode lists the part\'s versions, appendices included. Requires title; a part on its own is rejected. Parts can be alphanumeric ("1203a", "16A") and are matched exactly once a leading "Part" or "Pt." is dropped, so pass the identifier as eCFR writes it — "58" ("Part 58" also reads as 58), not "058".'),
 section: z.string().optional()
   .describe('Versions mode: list one section\'s versions rather than its part\'s ("141.61"). Requires part. "61", "§ 141.61", "141.61(c)", and "40 CFR 141.61" resolve to the section, with a notice. Ignored in other modes.'),
 query: z.union([z.literal(''), z.string().min(2)]).optional()
@@ -479,22 +487,27 @@ per_page: perPageInput(PER_PAGE, (bounds) => `Rows per page — search results, 
 {
   mode: 'structure',
   date: string,                       // resolved point-in-time date
-  nodes: Array<{                      // the 50 titles; a title's direct children; or one page of a part's leaves
-    type: string,                     // above a part: "title" | "subtitle" | "chapter"; in a part listing: "section" | "appendix"
-    identifier: string,               // e.g. "40", "I", "50.1", "Appendix A-1 to Part 50"
+  nodes: Array<{                      // the 50 titles; a title's direct children; one page of a division's parts; or one page of a part's leaves
+    type: string,                     // above a part: "title" | "subtitle" | "chapter"; in a division listing: "part"; in a part listing: "section" | "appendix"
+    identifier: string,               // e.g. "40", "I", "1910", "50.1", "Appendix A-1 to Part 50"
     label: string,                    // plain text — eCFR's inline <em>/<sub>/<span> and entities reduced to text
     description: string | null,       // label_description, plain text
     reserved: boolean,
-    cfrCite: string | null,           // → regulations_get_cfr_section: "40 CFR 50.1" (section; "14 CFR 241 § 01" for one
+    cfrCite: string | null,           // → regulations_get_cfr_section: "29 CFR 1910" (part), "40 CFR 50.1" (section; "14 CFR 241 § 25" for one
                                       //   numbered without its part), "Appendix A-1 to Part 50, Title 40" (appendix);
                                       //   null on a level with no read path
     appendix: string | null,          // on an appendix node, the identifier to pass back as the read tool's `appendix`
+    subtitle: string | null,          // division-filtered part listing: the enclosing subtitle's label ("Subtitle B—Regulations Relating to Labor")
+    chapter: string | null,           // division-filtered part listing: the enclosing chapter's label ("Chapter XVII—Occupational Safety and Health Administration, Department of Labor")
+    subchapter: string | null,        // division-filtered part listing: the enclosing subchapter's label ("Subchapter D—Water Programs")
     subpart: string | null,           // part listing: the enclosing subpart's label ("Subpart A—General")
     subjectGroup: string | null,      // part listing: the enclosing subject group's heading
   }>,
-  // enrichment on a part listing: page, totalCount, shown, truncated, notice (per_page above its ceiling leads it)
+  // enrichment on a division- or part-filtered listing: page, totalCount, shown, truncated, notice (per_page above its ceiling leads it)
 }
 ```
+
+**A division filter flattens and pages matching parts.** Passing `subtitle`, `chapter`, and/or `subchapter` with `title` (and no `part`; missing `title` or combining with `part` fails with `invalid_division_scope`) walks the cached title structure tree above part level via `EcfrService.browseDivisionParts` and collects every `type: "part"` node in document order. Spelled-out or abbreviated level prefixes (`Subtitle`, `Subt.`, `Chapter`, `Ch.`, `Chap.`, `Subchapter`, `Subch.`) are stripped and matched case-insensitively, handling every eCFR nesting shape (direct parts under subtitles, chapterless subchapters, Arabic chapters in Title 48) while skipping chapter-level appendices outside any part and reserved placeholder IDs such as `"0"`. Each returned part carries its enclosing `subtitle`, `chapter`, and `subchapter` plain-text labels and `cfrCite` (e.g. `29 CFR 1910`), grouped by enclosing division heading in `format()`. When no division matches, `notice` lists the title's available subtitles, chapters, and subchapters; when a matched division holds no parts, `notice` notes it may be reserved.
 
 **A part's listing is its leaves, flattened and paged.** A part's own children are mostly subparts and subject groups — 70% of non-reserved parts across nine sampled titles (2,159 of 3,079) nest their sections that way — and neither has a read path, so listing one level down left most parts unenumerable except by a whole-part text read running to megabytes. The structure document already holds every leaf, so the part listing walks it: sections and appendices in document order, each naming the subpart and subject group around it (within a part eCFR nests no deeper than subpart › subject group › leaf, and a subject group can sit directly under the part). `hed1` headings and childless containers (a reserved subpart) list nothing. A subject group's identifier is minted by eCFR (`generated_id`), so it is named by its heading and never shown as an identifier. The flattened listing runs to 3,120 leaves (~1.4 MB) for 40 CFR 63 and 3,774 for 26 CFR 1, so it pages on the same `page`/`per_page` as search. This is the one outline surface: `regulations_get_cfr_section`'s `sections[]` index covers only the text window it returns.
 
@@ -567,6 +580,7 @@ eCFR serves the listing in fixed 1,000-row pages (`per_page` is unpermitted upst
 | `query_required` | `ValidationError` | `mode='search'` with no `query` | Provide a `query` phrase for search mode, or switch to `mode='structure'` to browse. |
 | `title_not_found` | `NotFound` | Structure mode where eCFR publishes no tree for the title at that date (reserved title, or a date before coverage — both confirmed live as a versioner 404), or where the part is absent from the tree it does publish | Omit `part` to list the whole title, or omit both to list every title; a reserved title and a date before ~2017 publish no tree at all. |
 | `title_required_for_part` | `ValidationError` | `part` given with no `title`, any mode | Add the title the part belongs to (e.g. title 40 with part 58), or drop `part`. |
+| `invalid_division_scope` | `ValidationError` | Structure mode with `subtitle`, `chapter`, or `subchapter` given without `title` or alongside `part` | Pass `title` with `subtitle`, `chapter`, or `subchapter` (and no `part`) to list matching parts, or pass `title` with `part` alone to list that part's sections. |
 | `versions_scope_required` | `ValidationError` | Versions mode with no `title`; with a `title` but neither `part` nor `changed_since`; or with a `section` but no `part` | Pass `title` with `part` (and optionally `section`) for a part's or section's history, or `title` with `changed_since` for what changed across the title. |
 | `conflicting_title` | `ValidationError` | Versions mode with `section` written as a full cite (`"21 CFR 141.61"`) naming a different title than `title` | Set `title` to the title the cite names, or pass the section without its title prefix (`"141.61"`). |
 | `date_out_of_range` | `ValidationError` | Structure mode, `date` past the title's `up_to_date_as_of`; search mode, `date` before 2017-01-03 or past the current index date | Pick a date inside the window the error names, or omit `date` to browse or search the current text. |
@@ -672,16 +686,26 @@ max_chars: maxCharsInput(MAX_CHARS_LIMIT, (bounds) => `Most text characters to r
     appendix: string;                 //   → pass back as this tool's `appendix` input
     heading: string;
   }>,
+  pendingRules?: Array<{              // current numeric-part reads only (date omitted) when ≥1 FR final rule cites the part with effectiveOn > date
+    documentNumber: string;           //   → regulations_get_document
+    citation: string | null;
+    effectiveOn: string;              //   strictly after served `date`, sorted ascending then documentNumber
+    title: string;
+  }>,
 }
 ```
 
-Enrichment: `notice` — that `max_chars` was above its ceiling, how a part or section written another way resolved, that `hierarchyPath` holds only the cited levels when eCFR could not supply the rest, and guidance when `offset` is past the end (all composed into one string, in that order; `notice` is last-wins). The resource carries the same fallback flag in its `notice`, appended after the part and section rewrites.
+Enrichment: `notice` — that `max_chars` was above its ceiling, how a part or section written another way resolved, that `hierarchyPath` holds only the cited levels when eCFR could not supply the rest, eCFR `<XREF>` pending-amendment markers on the location, Federal Register `pendingRules` degradation or >100 truncation, and guidance when `offset` is past the end (all composed into one string, in that order; `notice` is last-wins). The resource carries the same fallback, `<XREF>`, and `pendingRules` signals in its `notice` and `pendingRules` field.
+
+**`<XREF>` pending-amendment markers surface in `notice` without altering `bodyText`.** eCFR embeds `<XREF>` elements in section and appendix XML when an amendment is queued against a specific location. `extractPendingAmendments` (`src/services/ecfr/xml.ts`) scans `<XREF>` blocks via `readBlocks` (backed by `CloserIndex` for linear-time parsing on malformed input), strips nested tags, decodes entities, deduplicates in document order, and keeps them outside `BODY_BLOCK_NAME` so `bodyText` and whole-part `sections[].offset` stay unchanged. On single-section and appendix reads, the location's markers ride `notice` across all dates; on whole-part reads, each section's markers are prefixed with `§ <section>: ` and deduplicated; on mirror-served reads, per-section markers are persisted in `cfr_section_xrefs` (`INGEST_VERSION` 5) and returned by `mirrorGetSection` for live/mirror parity.
+
+**Current numeric-part reads surface upcoming part-level FR final rules (`pendingRules`).** Alongside `hierarchyPath` (run concurrently via `Promise.allSettled` after the text is in hand), current reads (`date` omitted) on numeric parts (`/^\d+$/`) call `FederalRegisterService.listPendingPartRules(title, part, date, ctx)` against `/documents.json` with `conditions[type][]=RULE`, `conditions[cfr][title]`, `conditions[cfr][part]`, and `conditions[effective_date][gte]=date+1` (`per_page=100`). Non-numeric parts (rejected by FR with HTTP 400), historical reads, and chapter-level appendices skip the lookup with zero requests. Like `hierarchyPath`, the lookup is decorative and best-effort: one attempt under an 8 s deadline inside the request's 45 s budget, with a 15-minute / 64-entry TTL cache keyed on `(title, part, afterDate)` and shared in-flight deduplication that isolates caller aborts and budget expiry (only `ctx.signal.aborted` propagates). Any upstream, budget, or parse failure degrades to an empty list with an actionable `notice` pointing at `regulations_search_rules`; when more than 100 rules match, the first 100 return with a truncation `notice`. `pendingRules` is part-level scope (each rule cites the part and may or may not amend the specific section or appendix requested) and is omitted from the output when empty or degraded.
 
 **The hierarchy path decorates a read; it never fails one.** `EcfrService.hierarchyPath` runs after the text is final, so its cost lands on an answer already in hand. On any ancestry failure other than the caller's own cancellation — a 5xx, the deadline, a 404, an unparseable body, an HTML error page, a 200 with no `ancestors` — the path falls back to the levels the cite names and the notice reads: `hierarchyPath lists only the cited levels (title, part, section or appendix): eCFR's hierarchy lookup failed, so the chapter, subchapter, and subpart are missing. Retry the call for the full path.` A caller cancellation during the lookup propagates (`RequestCancelled`). Mirror-served sections behave the same way, since their path is always resolved live. *Decision:* one attempt under an 8 s deadline, clamped to what is left of the request's 45 s budget. The lookup runs after the text is final, sampled healthy calls answer in 0.23–0.42 s, and 8 s clears the versioner's ~5 s slow band; retrying a decoration cost 4 attempts on a 503 and the whole remaining budget on a hang. *Decision:* a 404 takes the same fallback, because ancestry 404s only for a nonexistent location, which the read just disproved.
 
 `format()`: header (cite, heading, hierarchy path, effective date, `source`), a whole part's Authority, Source, and notes, the window's span and resume offset, the section index and appendix handles for a part, then the window's text last and untrimmed so consecutive windows rebuild the body from `content[]` as exactly as from `structuredContent`.
 
-**Section cites resolve the way people write them.** The versioner and the mirror match a section identifier exactly, so `"61"`, `"§ 141.61"`, and `"141.61(c)"` in part 141 used to answer `not_found` for a section in force. `readSection` (`src/services/ecfr/read-section.ts`) strips a leading `§` / `§§` / `Sec.` / `Section` first — none of the 227,498 section identifiers in the Code begins with one — then tries the value as given, and only on a miss drops trailing paragraph designators longest-prefix first, then joins a dotless number to its part. Rewriting never runs before the as-given lookup: 1,511 identifiers contain parentheses and 15 end in a group (`26 CFR 48.4061(a)`, `17 CFR 240.11a1-1(T)`, `39 CFR 956.1 (Rule 1)`), and the 48 dotless ones (all 14 CFR 241: `25`, `1-1`) resolve as given. No dotless identifier contains a parenthesis, so a dotless paragraph cite skips straight to its bare number. Extra live lookups are capped at three: the versioner answers in ~0.2 s or ~5 s and every lookup shares the 45 s budget, and past the cap the intermediate forms give way before the bare section. The resolved identifier goes out in `section`, `cfrCite`, and the ancestry lookup, with a `notice` saying how; the resource resolves identically, after decoding its URI segments — the SDK's template match hands them over still percent-encoded, so `§ 141.61` arrives as `%C2%A7%20141.61`.
+**Section cites resolve the way people write them.** The versioner and the mirror match a section identifier exactly, so `"61"`, `"§ 141.61"`, and `"141.61(c)"` in part 141 used to answer `not_found` for a section in force. `readSection` (`src/services/ecfr/read-section.ts`) strips a leading `§` / `§§` / `Sec.` / `Section` first — none of the 227,498 section identifiers in the Code begins with one — then tries the value as given, and only on a miss drops trailing paragraph designators longest-prefix first, then joins a dotless number to its part. Rewriting never runs before the as-given lookup: 1,511 identifiers contain parentheses and 15 end in a group (`26 CFR 48.4061(a)`, `17 CFR 240.11a1-1(T)`, `39 CFR 956.1 (Rule 1)`), and the 48 dotless ones (all 14 CFR 241: `25`, `1-1`) resolve as given. No dotless identifier contains a parenthesis, so a dotless paragraph cite skips straight to its bare number. Extra live lookups are capped at three: the versioner answers in ~0.2 s or ~5 s and every lookup shares the 45 s budget, and past the cap the intermediate forms give way before the bare section. The resolved identifier goes out in `section`, `cfrCite`, and the ancestry lookup, with a `notice` saying how; the resource resolves identically, with `createApp({ decodeResourceParams: true })` decoding percent-encoded URI segments (`%C2%A7%20141.61` → `§ 141.61`) once before schema validation.
 
 **The cites this server writes read back.** Every `cfrCite` sits beside "→ regulations_get_cfr_section", so `40 CFR 141.61`, `40 C.F.R. 141.61`, and the dotless `14 CFR 241 § 25` all resolve as `section`: a leading `<title> CFR ` or `<title> C.F.R. ` naming the call's `title` is stripped together with a following `<part> §` naming its part, before the first lookup and at no extra lookup — none of the 59,771 section identifiers in titles 7, 14, 40, and 48 contains `CFR` or begins with digits and a space. A cite naming another title fails `conflicting_title` before any request, naming both numbers. `part` goes through the `normalizePart` that `regulations_browse_cfr` and `regulations_search_rules`' `cfr_part` share (a leading `Part` / `Pt.`, surrounding whitespace), moved to `src/services/ecfr/cite.ts` so the resource uses it too, and the `notice` names each rewrite. *Decision:* a new `conflicting_title` rather than `conflicting_target`, whose recovery (send section or appendix, not both) is wrong for a title clash.
 
@@ -703,7 +727,53 @@ Enrichment: `notice` — that `max_chars` was above its ceiling, how a part or s
 
 ---
 
-### 5. `regulations_get_docket`  · **key required**
+### 5. `regulations_search_dockets`  · **key required**
+
+Search Regulations.gov dockets by full-text `search_term`, optionally narrowed by `agency_id` and `docket_type`. Discovers citizen petitions, guidance folders, and nonrulemaking dockets that never publish in the Federal Register, alongside rulemaking dockets. Returned `docketId` values chain into `regulations_get_docket` and `regulations_find_comments`.
+
+**API:** `GET /v4/dockets?filter[searchTerm]={term}&page[size]={per_page}&page[number]={page}` (plus optional `filter[agencyId]` uppercased and `filter[docketType]`). `sort` is omitted so Regulations.gov's relevance ranking stands. List items carry `lastModifiedDate` rather than the single-docket endpoint's `modifyDate`.
+
+**Input schema:**
+```ts
+search_term: z.string().trim().min(1)
+  .describe('Full-text search terms for Regulations.gov dockets (required, non-empty). Results stay in Regulations.gov relevance order.'),
+agency_id: z.string().optional()
+  .describe('Regulations.gov agency acronym (e.g. "FDA", "EPA"), uppercased before sending; blank values are treated as absent. Unknown acronyms return 0 dockets rather than an error.'),
+docket_type: z.enum(['Rulemaking', 'Nonrulemaking']).optional()
+  .describe('Exact-case docket type filter: "Rulemaking" (proposed/final rules) or "Nonrulemaking" (citizen petitions, notices, guidance). Omit for both.'),
+per_page: perPageInput(PER_PAGE, (bounds) => `Dockets per page (${bounds}). Regulations.gov requires a minimum page size of 5.`),
+page: z.number().int().min(1).max(40).optional().default(1)
+  .describe('Page number (1–40, default 1). Regulations.gov serves 40 pages (up to 10,000 dockets at per_page 250).'),
+```
+
+**Output:**
+```ts
+{
+  dockets: Array<{
+    docketId: string,                 // → regulations_get_docket / regulations_find_comments
+    title: string,
+    docketType: string | null,        // "Rulemaking" | "Nonrulemaking" | null
+    agencyId: string | null,          // e.g. "FDA", "EPA"
+    lastModifiedDate: string | null,  // ISO 8601
+  }>,
+  // enrichment (the paging contract above): totalCount, totalPages, nextPage?, truncated?, shown?, cap?, notice?
+}
+```
+
+*Decision:* docket `objectId` is deliberately omitted from `DocketSummary` so callers cannot pass a docket's object ID into `regulations_find_comments`' `document_object_id`.
+
+`format()`: markdown table (`Docket ID (→ get_docket / find_comments)` · Title · Type · Agency · Last Modified), followed by the enrichment trailer.
+
+**Errors:**
+| Reason | Code | When | Recovery |
+|:-------|:-----|:-----|:---------|
+| `auth_required` | `Unauthorized` | `REGULATIONS_GOV_API_KEY` not configured, or Regulations.gov rejected the key | Set the REGULATIONS_GOV_API_KEY env var to a working key (free at https://api.data.gov/signup/). The Federal Register and eCFR tools work without it. |
+| `rate_limited` | `RateLimited` | Regulations.gov 429 (1,000 req/hr per key) | Wait and retry — the per-key hourly limit was hit. |
+| `upstream_unavailable` | `ServiceUnavailable` | Regulations.gov 5xx / timeout | Retry after a brief wait. |
+
+---
+
+### 6. `regulations_get_docket`  · **key required**
 
 Pull a rulemaking docket from Regulations.gov by docket ID — the docket's metadata and the documents filed in it (NPRM, final rule, supporting materials) — or read one document by document ID for its file download URLs and attachments. The docket is the folder that holds a rule's whole paper trail; its documents' object IDs feed `regulations_find_comments`.
 
@@ -795,14 +865,14 @@ page: z.number().int().min(1).max(40).optional().default(1)
 
 ---
 
-### 6. `regulations_find_comments`  · **key required**
+### 7. `regulations_find_comments`  · **key required**
 
 Fetch public comments on a Federal Register document or a Regulations.gov docket — the unique corpus of what citizens and organizations actually submitted. Resolves comment bodies and **flags when the real content is in an attachment** rather than inline text.
 
 **API:** list → `GET /v4/comments?filter[commentOnId]={objectId}` (comments on a specific document) or `filter[docketId]={id}` (all comments in a docket), `sort=-postedDate`, narrowed by `filter[searchTerm]` (comment text, stemmed) and `filter[postedDate][ge]` / `[le]` (inclusive, `yyyy-MM-dd` only — a datetime is a 400). Detail → `GET /v4/comments/{commentId}?include=attachments` for the body. Document resolution → `GET /v4/documents/{documentId}` (a document ID to its `objectId` and `docketId`; 404 when missing) and `GET /v4/documents?filter[frDocNum]={number}` (exact, case-sensitive match on the FR number). Confirmed live:
 - The list endpoint returns `comment: ''` (empty string) for every record — the body is never populated at list level. A caller must hit the detail endpoint to get the body.
 - Under `filter[searchTerm]`, each list hit carries `highlightedContent`: an HTML snippet of the matched passages, matches wrapped in `<mark><em>`, fragments joined by `&hellip;&nbsp;`, at most ~1,600 characters. Without a search term it is `''`.
-- The detail endpoint returns `comment` as an HTML string. For attachment-primary comments the value is a stub (e.g., "See Attached" or "See attached"), not `null`; for comments with genuine inline text it contains the body. The handler HTML-strips the value (line-breaking tags to newlines, then every character reference through the shared decoder) and treats stubs as attachment-signaling.
+- The detail endpoint returns `comment` as an HTML string. For attachment-primary comments the value is a stub (e.g., "See Attached", "See attached", or a docket-reference cover line such as `"See attached file regarding Docket ID: <docket-id>"` with an optional `"; <title>"` matching `NAME_OR_TITLE`), not `null`; for comments with genuine inline text it contains the body. The handler HTML-strips the value (line-breaking tags to newlines, then every character reference through the shared decoder) and treats recognized cover notes as attachment-signaling (`isStubBody` in `regulations-gov-service.ts`).
 - The detail endpoint names the receipt date `receiveDate` and also carries `postmarkDate` (null for most CMS, FDA, and DOT records) and `duplicateComments`, the number of identical submissions a mass-mail campaign record stands for (0 or 1 for an ordinary submission, by agency; 99,324 on `EPA-HQ-OAR-2023-0072-0856`).
 - Top-level comment `attributes.fileFormats` is always `null` (in both list and detail). Attachments are under `relationships.attachments.data[]` (IDs) and `included[]` (full records with `attributes.fileFormats[].fileUrl`) — only present when the detail request includes `?include=attachments`.
 - `meta` returns `totalElements`, `totalPages`, `hasNextPage`, `pageNumber`, `pageSize`.
@@ -814,7 +884,7 @@ docket_id: z.string().optional()
 document_object_id: z.string().optional()
   .describe('Fetch comments on one specific Regulations.gov document, by its object ID (16 hex characters, e.g. "0900006485883ec6") or its document ID (e.g. "EPA-HQ-OW-2022-0114-0027", the regulationsGovDocumentId from regulations_get_document). Narrower than docket_id — comments usually attach to the docket\'s primary (proposed-rule) document.'),
 fr_document_number: z.union([z.literal(''), frDocumentNumber()]).optional()
-  .describe('Convenience: fetch comments on the Regulations.gov document carrying a Federal Register number (e.g. "2023-05471"; older numbers like "E9-25990" too). Saves a manual get_document → get_docket hop.'),
+  .describe('Convenience: fetch comments on the Regulations.gov document carrying a Federal Register number (e.g. "2023-05471"; older numbers like "E9-25990" and leading printed prefixes such as "FR Doc." or "FR Doc No:" are accepted too). Saves a manual get_document → get_docket hop.'),
 comment_id: z.string().optional()
   .describe('Fetch one comment\'s full detail and attachments by its Regulations.gov comment ID (e.g. "EPA-HQ-OAR-2025-0194-31102"). Use to read a single comment\'s body after finding it in a list. Takes none of the list filters.'),
 search_term: z.string().optional()
@@ -917,7 +987,7 @@ The rule stays out of the advertised `inputSchema`. Expressing it as a JSON Sche
 
 ---
 
-### 7. `regulations_list_open_comments`  · keyless
+### 8. `regulations_list_open_comments`  · keyless
 
 Tracking tool: documents currently open for public comment, filterable by type, agency, and topic, soonest closing first. "What can I still weigh in on?" Runs on the Federal Register's open-comment window (keyless); each row carries the Regulations.gov IDs, comment count, and comment URL the FR document embeds.
 
@@ -985,6 +1055,61 @@ page: z.number().int().min(1).max(10_000).optional().default(1)
 
 ---
 
+### 9. `regulations_list_public_inspection`  · keyless
+
+List Federal Register documents filed for public inspection before formal publication — regular filings posted the prior business day and special filings posted earlier. Omit `date` for the current list, or pass `YYYY-MM-DD` for a historical federal business day (late 2011 onward; weekends, holidays, and future dates are empty).
+
+**API:** `GET /public-inspection-documents/current.json` (when `date` is omitted) or `GET /public-inspection-documents.json?conditions[available_on]=YYYY-MM-DD` (when `date` is set). Both endpoints return the entire day's filings (~100–200 records) and ignore upstream filter and paging parameters, so `query`, `agencies`, `type`, `special_filing`, and `page`/`per_page` run locally in the tool handler. `agencies` resolves through `AgencyResolver` first (same catalog names and unambiguous acronyms as `regulations_search_rules` and `regulations_list_open_comments`, with rewrites logged and noted via `agencyNotice`).
+
+**Input schema:**
+```ts
+date: z.union([z.literal(''), isoDate()]).optional()
+  .describe('Public-inspection availability date, ISO 8601 (YYYY-MM-DD), a real calendar day. Omit (or pass "") for the current public-inspection list.'),
+query: z.string().optional()
+  .describe('Case-insensitive keyword filter applied locally: all whitespace-separated words must appear across the document title and issuing agency names.'),
+agencies: z.array(z.string()).optional()
+  .describe('Federal Register agency slugs, exact catalog names, or acronyms resolved via AgencyResolver; matched locally against agencies[].slug.'),
+type: z.array(z.enum(['PRORULE', 'RULE', 'NOTICE', 'PRESDOCU'])).optional()
+  .describe('Document types to include (mapped to Federal Register labels: Rule, Proposed Rule, Notice, Presidential Document). Omit or pass [] for all types.'),
+special_filing: z.boolean().optional()
+  .describe('Filter by filing type: true keeps only special filings, false keeps only regular filings, omit to return both.'),
+per_page: perPageInput(PER_PAGE, (bounds) => `Documents per page (${bounds}).`),  // 1–100, default 20
+page: z.number().int().min(1).optional().default(1)
+  .describe('Page number (at least 1, default 1). Pages run over the filtered daily list.'),
+```
+
+**Output:**
+```ts
+{
+  regularFilingsUpdatedAt: string | null,
+  specialFilingsUpdatedAt: string | null,
+  results: Array<{
+    documentNumber: string,           // chains into regulations_get_document once published (not_found beforehand)
+    title: string,
+    type: string,                     // "Rule" | "Proposed Rule" | "Notice" | "Presidential Document" | "Unknown"
+    agencies: Array<{ name: string; slug: string | null }>,
+    filingType: string | null,        // "regular" | "special" | null
+    filedAt: string | null,
+    publicationDate: string | null,
+    docketNumbers: string[],          // frequently empty pre-publication
+    pdfUrl: string | null,
+    htmlUrl: string | null,
+    numPages: number | null,
+  }>,
+  // enrichment: totalCount, totalPages, nextPage?, notice?
+}
+```
+
+`format()`: header with `regularFilingsUpdatedAt` and `specialFilingsUpdatedAt`, then a markdown table (Title + `[FR <documentNumber>]` · Type · Agency · Filing · Filed · Publishes · Pages · Dockets · Links).
+
+**Errors:**
+| Reason | Code | When | Recovery |
+|:-------|:-----|:-----|:---------|
+| `invalid_filter` | `ValidationError` | An agency acronym matched multiple agencies without a unique top-level match | Pass one of the candidate Federal Register agency slugs in lowercase kebab-case. |
+| `upstream_unavailable` | `ServiceUnavailable` | FR 5xx / timeout / HTML error page | Retry after a brief wait; the Federal Register API may be momentarily down. |
+
+---
+
 ## Workflow Analysis
 
 The cross-source chains are the reason this is one server. Each row is one tool call; the handles that thread them come from the tool outputs above.
@@ -1013,10 +1138,17 @@ The cross-source chains are the reason this is one server. Each row is one tool 
 ### "Read the public reaction to a docket" (keyed)
 | # | Call | Tool | Handle used |
 |:--|:-----|:-----|:------------|
-| 1 | Pull the docket and its documents | `regulations_get_docket(docket_id)` | → document `objectId` |
-| 2 | List comments on the primary document | `regulations_find_comments(document_object_id)` | → `commentId`; fetch detail to inspect body and attachments |
-| 3 | Read a specific comment (incl. attachments) | `regulations_find_comments(comment_id)` | (attachment URLs when attachment-only) |
-| 4 | Find a supporting document by text, or open one's files | `regulations_get_docket(docket_id, search_term)`, then `regulations_get_docket(document_id)` | → download URLs and attachments |
+| 1 | Discover a rulemaking or nonrulemaking docket (e.g. citizen petition) | `regulations_search_dockets(search_term, agency_id?, docket_type?)` | → `docketId` |
+| 2 | Pull the docket and its documents | `regulations_get_docket(docket_id)` | → document `objectId` |
+| 3 | List comments on the primary document | `regulations_find_comments(document_object_id)` | → `commentId`; fetch detail to inspect body and attachments |
+| 4 | Read a specific comment (incl. attachments) | `regulations_find_comments(comment_id)` | (attachment URLs when attachment-only) |
+| 5 | Find a supporting document by text, or open one's files | `regulations_get_docket(docket_id, search_term)`, then `regulations_get_docket(document_id)` | → download URLs and attachments |
+
+### "Check what is filed for publication tomorrow" (keyless)
+| # | Call | Tool | Handle used |
+|:--|:-----|:-----|:------------|
+| 1 | List current (or historical) public-inspection filings | `regulations_list_public_inspection(agencies?, type?, special_filing?, query?)` | → `documentNumber`, `pdfUrl`, `htmlUrl` |
+| 2 | Open full metadata and body once published | `regulations_get_document(document_number)` | (`not_found` until formal publication) |
 
 ### "When did this CFR text change?" (keyless)
 | # | Call | Tool |
@@ -1049,7 +1181,7 @@ Each step is independently testable; steps 2–4 ship a working keyless server b
 
 ## Design Decisions
 
-**Keyless core, keyed comments — a sequencing split, not a scope cut.** Federal Register + eCFR are keyless and are conceptually "the rules" — they form a clean, hostable product with no key at all (tools 1–4 + 7). Regulations.gov (the `api.data.gov` key, the comment corpus, the pagination pain) layers on as tools 5–6. The server identity is "federal regulations" either way. The two keyed tools must fail with an actionable `auth_required` contract error when the key is absent — naming the env var and the signup URL — never a generic 401 passthrough or a silent empty result. `list_open_comments` is keyless end to end: what's open, and each document's Regulations.gov IDs and comment count, all come from the Federal Register; `keyed` tells a caller whether the Regulations.gov tools can follow up.
+**Keyless core, keyed comments — a sequencing split, not a scope cut.** Federal Register + eCFR are keyless and are conceptually "the rules" — they form a clean, hostable product with no key at all (tools 1–4 + 8–9). Regulations.gov (the `api.data.gov` key, docket search, the comment corpus, the pagination pain) layers on as tools 5–7 (`search_dockets`, `get_docket`, `find_comments`). The server identity is "federal regulations" either way. The three keyed tools must fail with an actionable `auth_required` contract error when the key is absent — naming the env var and the signup URL — never a generic 401 passthrough or a silent empty result. `list_open_comments` is keyless end to end: what's open, and each document's Regulations.gov IDs and comment count, all come from the Federal Register; `keyed` tells a caller whether the Regulations.gov tools can follow up.
 
 **The Federal Register is the spine; `get_document` is the stitch.** Live probing confirmed FR documents embed `regulations_dot_gov_info` (docket ID, Regulations.gov document ID, comment count, comment URL, supporting documents) **and** `cfr_references` (title + part) directly in the document payload. So `get_document` surfaces every cross-source handle from one keyless call — no Regulations.gov key needed just to *discover* the docket and CFR cites. The handles are rendered in `format()` next to their target tool names, which is what primes the agent to chain into `find_comments` and `get_cfr_section`.
 
@@ -1081,16 +1213,28 @@ Each step is independently testable; steps 2–4 ship a working keyless server b
 
 **Full text is a 64,000-character window.** Every sampled document of ten printed pages or fewer fits it whole (the largest, 2026-18927, ~60 k characters), while major rules run to millions; an offset window keeps one call inside a client's context, and a heading outline was rejected because single sections outrun any cap (143 k characters at `h3` in 2024-07773).
 
+**Division-filtered CFR browsing walks the cached title tree above part level.** `browse_cfr` structure mode accepts `subtitle`, `chapter`, and/or `subchapter` with `title` (and no `part`; otherwise `invalid_division_scope`) to return flattened, paged `part` nodes carrying their enclosing division labels, avoiding megabyte-sized unpaged title trees while handling every CFR nesting shape (direct parts under subtitles, chapterless subchapters, Arabic chapters).
+
+**Docket search omits docket `objectId`.** `regulations_search_dockets` wraps `GET /v4/dockets` so citizen petitions and nonrulemaking dockets that never publish in the Federal Register are discoverable, and deliberately drops the docket's own `objectId` from its output so callers pass `docketId` to `get_docket` / `find_comments` rather than misusing a docket `objectId` as `document_object_id`.
+
+**Public-inspection filings filter and page locally.** Federal Register's `/public-inspection-documents/current.json` and `?conditions[available_on]=date` return the entire day's filings (~100–200) and ignore upstream filter/paging params, so `regulations_list_public_inspection` resolves `agencies` via `AgencyResolver` and applies `query`, `agencies`, `type`, `special_filing`, and `page`/`per_page` locally.
+
+**Printed `FR Doc.` prefixes strip at validation; resource params decode once at the framework boundary.** `frDocumentNumber()` strips `FR Doc.` / `FR Doc. No.` / `FR Doc No:` via `z.preprocess` while preserving the advertised regex on `tools/list`, and `createApp({ decodeResourceParams: true })` decodes percent-encoded URI template variables once before validation for both resources.
+
+**Pending CFR changes surface from two orthogonal signals.** Section/appendix `<XREF>` markers are extracted outside `BODY_BLOCK_NAME` (preserving `bodyText` and `sections[].offset`), persisted per section in `cfr_section_xrefs` (`INGEST_VERSION` 5) for live/mirror parity, and relayed in `notice` on all reads; current numeric-part reads also run a best-effort, cached, 8 s single-attempt Federal Register lookup (`listPendingPartRules`) to list published final rules taking effect after the served `date` in `pendingRules` (part-level scope, capped at 100, degrading to a `notice` rather than failing the CFR read).
+
+**Docket-reference cover lines count as attachment-only stubs.** `isStubBody` recognizes `"See attached file regarding Docket ID: <id>"` (with optional `"; <title>"` matching `NAME_OR_TITLE`) alongside empty bodies and submitter-introduction cover notes so `attachmentOnly: true` triggers reliably without swallowing substantive inline prose.
+
 ---
 
 ## Known Limitations
 
 - **Federal Register caps navigation at 50 pages.** With `per_page=100`, this allows up to 5,000 records per query; at the default 20, 1,000. The `count` field is itself capped at 10,000 (ElasticSearch default window), so for queries with more than 10,000 matches the true total is unknown, and the truncation notice says so. `search_rules` sets `truncated` on every page of a set larger than 50 × `per_page` and steers the agent to date-windowing to narrow results below the navigable ceiling. `list_open_comments` fetches its window at per_page 2,000 instead and reaches the full 10,000.
-- **Regulations.gov serves 40 pages per query** — 10,000 records at 250 per page, 1,000 at the default 25. For a rule that drew hundreds of thousands of comments (the EPA endangerment-finding docket is a live example), `find_comments` flags `truncated` and points at `posted_after`/`posted_before` windows, which take the set one reachable slice at a time; `get_docket` points at `search_term` or `document_types`. The server does not crawl the windows itself.
+- **Regulations.gov serves 40 pages per query** — 10,000 records at 250 per page, 1,000 at the default 25. For a rule that drew hundreds of thousands of comments (the EPA endangerment-finding docket is a live example), `find_comments` flags `truncated` and points at `posted_after`/`posted_before` windows, which take the set one reachable slice at a time; `get_docket` points at `search_term` or `document_types`; `search_dockets` points at `agency_id`, `docket_type`, or a narrower `search_term`. The server does not crawl the windows itself.
 - **Comment bodies can be attachment-only.** Detail responses carry stub text such as "See Attached" or an empty body when attachments hold the substance. `find_comments(comment_id)` flags `attachmentOnly` and returns attachment download URLs; list responses expose neither the body nor attachment presence. The server does not fetch or parse attachment binaries; callers retrieve the files separately.
 - **eCFR historical coverage starts ~2017.** Point-in-time reads before 2017-01-01 are rejected as `date_out_of_range`; the server can't synthesize CFR text that eCFR doesn't retain.
 - **Regulations.gov coverage is agency-dependent.** Not every FR document has a Regulations.gov docket, and not every docket accepts comments. `commentCount`/`docketId` are null when absent — the server reports the gap rather than fabricating a docket.
-- **Regulations.gov rate limit (1,000 req/hr per shared key).** A heavy comment-retrieval session can hit it; `find_comments`/`get_docket` surface `rate_limited` distinctly from other 5xx so the agent can back off rather than retry-storm.
+- **Regulations.gov rate limit (1,000 req/hr per shared key).** A heavy comment-retrieval session can hit it; `search_dockets`/`find_comments`/`get_docket` surface `rate_limited` distinctly from other 5xx so the agent can back off rather than retry-storm.
 
 ---
 
@@ -1101,6 +1245,7 @@ Each step is independently testable; steps 2–4 ship a working keyless server b
 - **Field selection:** `fields[]` — request only what's needed. Key fields: `document_number`, `title`, `type`, `abstract`, `publication_date`, `agencies` (objects with `name`, `raw_name`, `slug`; an entry carried by `raw_name` alone has no slug — e.g. "Office of the Secretary"), `docket_ids`, `regulation_id_numbers`, `cfr_references`, `comments_close_on`, `effective_on`, `significant`, `subtype`, `presidential_document_number`, `signing_date`, `president` (set on every document — the president in office at publication — so read only on presidential documents), `html_url`, `regulations_dot_gov_info`, `body_html_url`/`full_text_xml_url`/`raw_text_url` (single-doc).
 - **Pagination:** `per_page` is honored from 2 to 2,000; exactly `per_page=1`, and any value above 2,000, is silently treated as the default 20. `page` supports 1–50. Responses include `count`, `total_pages`, and `next_page_url`. `count` is capped at 10,000 (ElasticSearch window); `total_pages` is always capped at 50 regardless of actual result count. Maximum navigable records = 50 × per_page at per_page ≤ 100; at per_page 2,000 the 10,000-item limit binds first, and a page reaching past item 10,000 answers `400 Pagination limit exceeded`. A page past the reported `total_pages` but within 50 returns no rows (page 10 of a 5-page result); page 51 and beyond silently re-serve page 1, so `search_rules` keeps `page` at 1–50 — date-window instead. `next_page_url` carries a `search_after_cursor` parameter, but plain `page=N` URLs page correctly without it: five 2,000-row pages of a 10,000-item window return 10,000 distinct documents, so the open-comment window builds page URLs directly.
 - **Single document:** `GET /documents/{document_number}.json`. Returns both `regulations_dot_gov_info` (single-docket convenience block) AND a `dockets[]` array when multiple dockets are present; handler should prefer `regulations_dot_gov_info.docket_id` and `regulations_dot_gov_info.document_id` for the primary cross-source handles.
+- **Public inspection:** `GET /public-inspection-documents/current.json` (latest daily list) and `GET /public-inspection-documents.json?conditions[available_on]=YYYY-MM-DD` (historical business day, late 2011 onward). Returns `{ count, regular_filings_updated_at, special_filings_updated_at, results[] }` with the whole day's filings; upstream ignores filter/paging parameters, so filtering and paging happen locally.
 - **Agencies reference:** `GET /agencies.json`, with `name`, `slug`, `short_name`, and `parent_id`, supplies optional name/acronym resolution. Unknown values remain subject to the document endpoint's validation.
 - **Order:** `order=relevance|newest|oldest`. An unrecognized value is silently ignored (200) — including `comment_date`, so there is no server-side comment-deadline order.
 - **400s:** a rejected condition answers `{"errors":{"<field>":"<message>"}}`, one key per rejected field (`agencies`: "invalid value" — the body never says which slug; `publication_date` / `comment_date`: "… is not a valid date."). A bad `type` or an unknown `order` is not a 400.
@@ -1116,7 +1261,7 @@ Each step is independently testable; steps 2–4 ship a working keyless server b
 ### Regulations.gov v4 (key required) — `https://api.regulations.gov/v4`, header `X-Api-Key: {key}`
 - **JSON:API shape:** every record is `{ type, id, attributes: {...} }`; lists are `data[]`, `meta` carries `totalElements`, `hasNextPage`, and `aggregations` (facet counts by `documentType`/`agencyId`).
 - **Documents:** `GET /documents?filter[searchTerm]={q}&filter[docketId]={id}&filter[documentType]={t}&page[size]={n}&page[number]={p}&sort=-postedDate`; `filter[frDocNum]={number}` is an exact, case-sensitive match on the FR number (`E9-25990` hits, `e9-25990` does not); `GET /documents/{documentId}` returns one document (404 when missing), and `?include=attachments` adds its attachments. Attributes: `docketId`, `documentType`, `title`, `postedDate`, `commentEndDate`, `objectId`, `frDocNum`, `withdrawn`, `openForComment`; the single-document route also carries `fileFormats`, `docAbstract`, `pageCount`, and `restrictReasonType` (the list never carries `fileFormats`). `sort` overrides `filter[searchTerm]` relevance order, so a text search drops `sort`.
-- **Dockets:** `GET /dockets/{docketId}`. Attributes: `docketType`, `title`, `agencyId`, `rin`, `objectId`, `program`, `dkAbstract`, `modifyDate`.
+- **Dockets:** search `GET /dockets?filter[searchTerm]={q}&filter[agencyId]={a}&filter[docketType]={t}&page[size]={n}&page[number]={p}` (attributes: `docketId`, `docketType`, `title`, `agencyId`, `lastModifiedDate`, `objectId`, `highlightedContent`; omit `sort` to preserve relevance order); single docket `GET /dockets/{docketId}` (attributes: `docketType`, `title`, `agencyId`, `rin`, `objectId`, `program`, `dkAbstract`, `modifyDate`).
 - **Comments:** list `GET /comments?filter[commentOnId]={documentObjectId}` or `filter[docketId]={id}`, `sort=-postedDate`, optionally `filter[searchTerm]` (hits carry `highlightedContent`) and `filter[postedDate][ge]` / `[le]` (`yyyy-MM-dd`). Detail `GET /comments/{commentId}?include=attachments`. **Critical shape (confirmed live):** `attributes.comment` is always `''` (empty string) at list level — the body is never populated in list responses. In detail responses, `comment` contains HTML body text (substantive for citizen comments) or a stub string like "See Attached" / "See attached" for attachment-primary submissions. `attributes.fileFormats` is always `null` at both list and detail level — attachments live in `relationships.attachments.data[]` (ID list) and `included[]` (full records with `attributes.fileFormats[].fileUrl`), only present when `?include=attachments` is specified on the detail call.
 - **Constraints:** `page[size]` **minimum 5**, maximum 250; **max 40 pages per query** (10,000 records at 250; `page[number]=41` is a 400, "Page number parameter is greater than allowed. Maximum value is 40.") — beyond that, iterate with a posted-date filter window. `meta.totalPages` is `min(ceil(totalElements / page[size]), 40)`, and a page past it within 40 returns `data: []`. Rate limit **1,000 req/hr per key**; 429 carries `Retry-After`. Invalid key → **HTTP 403**, `{ error: { code: "API_KEY_INVALID", message } }`.
 - **Two statuses mean "no such record", and 400 is overloaded (confirmed live).** A single-resource lookup whose ID is well formed but matches nothing answers **404** (`"The docket with the specified ID could not be found."`); one whose ID the API cannot parse answers **400** with `{"errors":[{"status":"400","title":"Invalid ID: NO-SUCH-DOCKET-XYZ"}]}`. The same 400 also carries genuine caller mistakes — `"Invalid filter field name: bogusFilter"`, `"Page size parameter must be a positive number of 5 or greater."` — so the service discriminates on the `Invalid ID:` title, not on the status: that one maps to `not_found` with the tool's recovery hint, and every other 400 keeps its `InvalidParams` classification and upstream body. List endpoints never take this path — a bogus `filter[docketId]` returns **200** with `data: []`.
@@ -1124,8 +1269,8 @@ Each step is independently testable; steps 2–4 ship a working keyless server b
 ### Cross-source key map
 | Handle | Lives on | Chains to |
 |:-------|:---------|:----------|
-| FR `document_number` | FR search/document | `regulations_get_document`, `regulations_find_comments(fr_document_number)` |
-| `docket_id` | FR `docket_ids` / `regulations_dot_gov_info.docket_id` | `regulations_get_docket`, `regulations_find_comments(docket_id)` |
+| FR `document_number` | FR search/document/public-inspection (`pendingRules` on `get_cfr_section`) | `regulations_get_document` (once published for public-inspection filings), `regulations_find_comments(fr_document_number)` |
+| `docket_id` | `regulations_search_dockets`, FR `docket_ids` / `regulations_dot_gov_info.docket_id` | `regulations_get_docket`, `regulations_find_comments(docket_id)` |
 | Regulations.gov document `objectId` | `get_docket` documents[] | `regulations_find_comments(document_object_id)` |
 | Regulations.gov document ID | `get_document` `regulationsGovDocumentId` / `get_docket` documents[] | `regulations_find_comments(document_object_id)` (resolved to the object ID), `regulations_get_docket(document_id)` (files + attachments) |
 | Executive order number | `presidential.number` on a presidential document | `regulations_search_rules(executive_order_number)` |
