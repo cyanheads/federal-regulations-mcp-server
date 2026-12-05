@@ -28,6 +28,8 @@
 /vitest.config.ts
 /.cache/
 /coverage/
+/.vitest/
+/node_modules/.vitest-cache/
 /tests/
 
 # eCFR mirror data — large local SQLite store, never ship in the bundle.
