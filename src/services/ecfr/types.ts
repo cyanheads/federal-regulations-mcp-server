@@ -32,10 +32,23 @@ export interface EcfrStructureNode {
    */
   appendix: string | null;
   cfrCite: string | null;
+  /**
+   * On a part listed by a division filter, the label of the chapter it sits
+   * under ("Chapter XVII—Occupational Safety and Health Administration,
+   * Department of Labor"); null when the part sits directly under a subtitle
+   * or title, and on every non-part node.
+   */
+  chapter: string | null;
   description: string | null;
   identifier: string;
   label: string;
   reserved: boolean;
+  /**
+   * On a part listed by a division filter, the label of the subchapter it sits
+   * under ("Subchapter D—Water Programs"); null when no subchapter encloses it,
+   * and on every non-part node.
+   */
+  subchapter: string | null;
   /**
    * On a node listed from inside a part, the heading of the subject group it
    * sits under; null when it sits in none, and on every node listed above a part.
@@ -47,7 +60,35 @@ export interface EcfrStructureNode {
    * every node listed above a part.
    */
   subpart: string | null;
+  /**
+   * On a part listed by a division filter, the label of the subtitle it sits
+   * under ("Subtitle B—Regulations Relating to Labor"); null when the title has
+   * no subtitles, and on every non-part node.
+   */
+  subtitle: string | null;
   type: string;
+}
+
+/** Optional division filters narrowing a title's structure walk to matching parts. */
+export interface EcfrDivisionFilter {
+  chapter?: string | undefined;
+  subchapter?: string | undefined;
+  subtitle?: string | undefined;
+}
+
+/** Division identifiers a title publishes above part level, in document order. */
+export interface EcfrAvailableDivisions {
+  chapters: string[];
+  subchapters: string[];
+  subtitles: string[];
+}
+
+/** Parts matching a division filter, plus match status and available identifiers for notices. */
+export interface EcfrDivisionPartsResult {
+  availableDivisions: EcfrAvailableDivisions;
+  /** True when at least one division in the tree matched the filter, even if it holds no parts. */
+  matched: boolean;
+  nodes: EcfrStructureNode[];
 }
 
 /** Raw structure node (recursive `children`). */
@@ -83,6 +124,12 @@ export interface EcfrSection {
    * regulates something else entirely.
    */
   part: string | null;
+  /**
+   * Pending-amendment markers from `<XREF>` elements in the section XML, in
+   * document order, deduplicated, with tags stripped and entities decoded.
+   * Absent when the section carries none.
+   */
+  pendingAmendments?: string[];
   section: string;
   /** The Source note governing this section from inside its part, on the same terms as `authority`. */
   sourceNote: string | null;
@@ -125,6 +172,12 @@ export interface EcfrAppendix {
    * and have no part at all, which is null here.
    */
   part: string | null;
+  /**
+   * Pending-amendment markers from `<XREF>` elements in the appendix XML, in
+   * document order, deduplicated, with tags stripped and entities decoded.
+   * Absent when the appendix carries none.
+   */
+  pendingAmendments?: string[];
 }
 
 /** An appendix named but not inlined — the follow-up handle on a whole-part read. */
@@ -170,6 +223,13 @@ export interface EcfrSectionResult {
   /** The part's editorial, general, and OMB-approval notes — present on a whole-part fetch. */
   notes?: string[];
   part: string;
+  /**
+   * Pending-amendment markers from `<XREF>` elements — for a single section,
+   * the section's own markers; for a whole part, each section's markers tagged
+   * with its section identifier (`§ <section>: <text>`), deduplicated. Absent
+   * when none are present.
+   */
+  pendingAmendments?: string[];
   /** The identifier the text was read under; null for a whole part. */
   section: string | null;
   /** Index of the part's sections — present on a whole-part fetch. */
@@ -186,6 +246,8 @@ export interface EcfrAppendixResult {
   date: string;
   heading: string;
   part: string | null;
+  /** Pending-amendment markers from `<XREF>` elements in the appendix XML. Absent when none. */
+  pendingAmendments?: string[];
   title: number;
 }
 

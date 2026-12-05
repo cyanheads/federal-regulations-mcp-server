@@ -36,6 +36,9 @@ import {
 import { appendixCite, sectionCite } from './cite.js';
 import type {
   EcfrAppendixResult,
+  EcfrAvailableDivisions,
+  EcfrDivisionFilter,
+  EcfrDivisionPartsResult,
   EcfrSearchHit,
   EcfrSearchPage,
   EcfrSectionResult,
@@ -112,6 +115,43 @@ const PART_BODY_SEPARATOR = '\n\n';
  * answers 400 "unpermitted parameter", so only `page` selects a window.
  */
 export const ECFR_VERSIONS_PAGE_ROWS = 1_000;
+
+/** Prefix patterns stripped from caller-supplied division identifiers. */
+const DIVISION_PREFIX: Record<'subtitle' | 'chapter' | 'subchapter', RegExp> = {
+  subtitle: /^(?:subtitles?|subt\.?)\s+/i,
+  chapter: /^(?:chapters?|ch(?:ap)?\.?)\s+/i,
+  subchapter: /^(?:subchapters?|subch\.?)\s+/i,
+};
+
+/**
+ * Canonicalize a caller-supplied subtitle, chapter, or subchapter identifier,
+ * or `undefined` when blank. Trims surrounding whitespace and strips an
+ * optional spelled-out or abbreviated level prefix ("Subtitle", "Subt.",
+ * "Chapter", "Ch.", "Subchapter", "Subch."). Case is preserved for notices and
+ * matched case-insensitively during the structure walk.
+ */
+export function normalizeDivision(
+  kind: 'subtitle' | 'chapter' | 'subchapter',
+  value: string | undefined,
+): string | undefined {
+  return value?.trim().replace(DIVISION_PREFIX[kind], '').trim() || undefined;
+}
+
+/**
+ * Normalize a bundle of optional division filters. Returns `undefined` when
+ * every field is absent or blank so callers can branch on presence cleanly.
+ */
+export function normalizeDivisionFilter(input: EcfrDivisionFilter): EcfrDivisionFilter | undefined {
+  const subtitle = normalizeDivision('subtitle', input.subtitle);
+  const chapter = normalizeDivision('chapter', input.chapter);
+  const subchapter = normalizeDivision('subchapter', input.subchapter);
+  if (!subtitle && !chapter && !subchapter) return undefined;
+  return {
+    ...(subtitle && { subtitle }),
+    ...(chapter && { chapter }),
+    ...(subchapter && { subchapter }),
+  };
+}
 
 /**
  * The message for a date outside the versioner's window for a title. Shared by
@@ -315,21 +355,7 @@ export class EcfrService {
     date: string,
     ctx: Context,
   ): Promise<EcfrStructureNode[]> {
-    let root: RawEcfrStructureNode;
-    try {
-      root = await this.structureDocument(title, date, ctx);
-    } catch (err) {
-      // The versioner 404s a title it holds no tree for at that date — a
-      // reserved title, or a date before its coverage. A date past its coverage
-      // 404s too, but says so in the body, and that is a different answer.
-      if (!(err instanceof McpError) || err.code !== JsonRpcErrorCode.NotFound) throw err;
-      throwIfPastCoverage(err, title, date);
-      throw notFound(
-        `CFR title ${title} has no published structure as of ${date}.`,
-        { title, date, reason: 'title_not_found' },
-        { cause: err },
-      );
-    }
+    const root = await this.loadStructure(title, date, ctx);
 
     if (!part) return (root.children ?? []).map((child) => normalizeNode(child, title));
 
@@ -342,7 +368,57 @@ export class EcfrService {
         reason: 'title_not_found',
       });
     }
-    return partLeaves(partNode, title, { part, subpart: null, subjectGroup: null });
+    return partLeaves(partNode, title, { ...OUTSIDE_PART, part });
+  }
+
+  /**
+   * List every `part` node under the requested subtitle, chapter, and/or
+   * subchapter in document order, reusing the cached title structure document.
+   * Each returned part carries its enclosing division labels (`subtitle`,
+   * `chapter`, `subchapter`) cleaned with {@link plainText}, its `cfrCite`, and
+   * its `reserved` flag. Chapter-level appendices outside any part are skipped.
+   *
+   * Reports whether any division matched (`matched`) alongside the title's
+   * available division identifiers (skipping reserved placeholder IDs such as
+   * `"0"`), so callers can distinguish an unmatched filter from a matched
+   * reserved/empty division.
+   */
+  async browseDivisionParts(
+    title: number,
+    filter: EcfrDivisionFilter,
+    date: string,
+    ctx: Context,
+  ): Promise<EcfrDivisionPartsResult> {
+    const root = await this.loadStructure(title, date, ctx);
+    const availableDivisions = collectAvailableDivisions(root);
+    const normalized = normalizeDivisionFilter(filter);
+    if (!normalized) {
+      return { nodes: [], matched: false, availableDivisions };
+    }
+    const { nodes, matched } = collectDivisionParts(root, title, normalized);
+    return { nodes, matched, availableDivisions };
+  }
+
+  /** Load a title's cached structure tree, mapping 404s to `date_out_of_range` or `title_not_found`. */
+  private async loadStructure(
+    title: number,
+    date: string,
+    ctx: Context,
+  ): Promise<RawEcfrStructureNode> {
+    try {
+      return await this.structureDocument(title, date, ctx);
+    } catch (err) {
+      // The versioner 404s a title it holds no tree for at that date — a
+      // reserved title, or a date before its coverage. A date past its coverage
+      // 404s too, but says so in the body, and that is a different answer.
+      if (!(err instanceof McpError) || err.code !== JsonRpcErrorCode.NotFound) throw err;
+      throwIfPastCoverage(err, title, date);
+      throw notFound(
+        `CFR title ${title} has no published structure as of ${date}.`,
+        { title, date, reason: 'title_not_found' },
+        { cause: err },
+      );
+    }
   }
 
   /**
@@ -393,6 +469,9 @@ export class EcfrService {
       reserved: t.reserved,
       cfrCite: null,
       appendix: null,
+      subtitle: null,
+      chapter: null,
+      subchapter: null,
       subpart: null,
       subjectGroup: null,
     }));
@@ -538,6 +617,7 @@ export class EcfrService {
         heading: match.heading,
         date,
         bodyText: match.bodyText,
+        ...(match.pendingAmendments?.length && { pendingAmendments: match.pendingAmendments }),
       };
     }
 
@@ -554,6 +634,18 @@ export class EcfrService {
       offset += s.heading.length + 1 + s.bodyText.length + PART_BODY_SEPARATOR.length;
       return entry;
     });
+    const seenPending = new Set<string>();
+    const pendingAmendments: string[] = [];
+    for (const s of sections) {
+      if (!s.pendingAmendments) continue;
+      const prefix = s.section ? `§ ${s.section}: ` : '';
+      for (const note of s.pendingAmendments) {
+        const tagged = `${prefix}${note}`;
+        if (seenPending.has(tagged)) continue;
+        seenPending.add(tagged);
+        pendingAmendments.push(tagged);
+      }
+    }
     const preamble = parts.find((p) => p.part === part) ?? parts[0];
 
     return {
@@ -567,6 +659,7 @@ export class EcfrService {
       date,
       bodyText: sections.map((s) => `${s.heading}\n${s.bodyText}`).join(PART_BODY_SEPARATOR),
       sections: index,
+      ...(pendingAmendments.length > 0 && { pendingAmendments }),
       // Named, not inlined. A part's appendices routinely outweigh its sections
       // several times over — 40 CFR 50's run to nine times the section text, 12
       // CFR 1026's to three and a half — so folding them into every whole-part
@@ -627,6 +720,7 @@ export class EcfrService {
       heading: found.heading,
       date,
       bodyText: found.bodyText,
+      ...(found.pendingAmendments?.length && { pendingAmendments: found.pendingAmendments }),
     };
   }
 
@@ -949,15 +1043,24 @@ function buildCite(node: RawEcfrStructureNode, title: number, part?: string): st
   return CITABLE_TYPES.has(node.type) ? `${title} CFR ${node.identifier}` : null;
 }
 
-/** Where a node sits inside its part — the part, and the subpart and subject group around it. */
+/** Where a node sits in the hierarchy: division labels on parts, subpart/subject group inside parts. */
 interface Placement {
+  chapter: string | null;
   /** The part's identifier; absent above a part. */
   part?: string;
+  subchapter: string | null;
   subjectGroup: string | null;
   subpart: string | null;
+  subtitle: string | null;
 }
 
-const OUTSIDE_PART: Placement = { subpart: null, subjectGroup: null };
+const OUTSIDE_PART: Placement = {
+  subtitle: null,
+  chapter: null,
+  subchapter: null,
+  subpart: null,
+  subjectGroup: null,
+};
 
 /**
  * Labels are plain text. eCFR writes inline markup into structure labels
@@ -980,9 +1083,169 @@ function normalizeNode(
     reserved: node.reserved ?? false,
     cfrCite: buildCite(node, title, placement.part),
     appendix: node.type === 'appendix' ? (node.identifier ?? null) : null,
+    subtitle: placement.subtitle,
+    chapter: placement.chapter,
+    subchapter: placement.subchapter,
     subpart: placement.subpart,
     subjectGroup: placement.subjectGroup,
   };
+}
+
+/**
+ * The matchable identifier of a division node (`subtitle`, `chapter`, or
+ * `subchapter`), or `null` when it is absent, minted (`generated_id`), or a
+ * reserved placeholder such as Title 1's `"0"` for `"Chapter V [Reserved]"`.
+ */
+function divisionIdentifier(node: RawEcfrStructureNode): string | null {
+  const id = node.identifier?.trim();
+  if (!id || node.generated_id || (node.reserved && id === '0')) return null;
+  return id;
+}
+
+/** Plain-text label for an enclosing division (`subtitle`, `chapter`, `subchapter`). */
+function divisionLabel(node: RawEcfrStructureNode): string | null {
+  return plainText(node.label ?? '') || node.identifier?.trim() || null;
+}
+
+/** Active enclosing division identifiers and labels while walking down to `part` nodes. */
+interface DivisionWalkState {
+  chapterId: string | null;
+  chapterLabel: string | null;
+  subchapterId: string | null;
+  subchapterLabel: string | null;
+  subtitleId: string | null;
+  subtitleLabel: string | null;
+}
+
+const EMPTY_DIVISION_STATE: DivisionWalkState = {
+  subtitleId: null,
+  subtitleLabel: null,
+  chapterId: null,
+  chapterLabel: null,
+  subchapterId: null,
+  subchapterLabel: null,
+};
+
+function matchesDivision(state: DivisionWalkState, filter: EcfrDivisionFilter): boolean {
+  if (filter.subtitle && state.subtitleId?.toLowerCase() !== filter.subtitle.toLowerCase()) {
+    return false;
+  }
+  if (filter.chapter && state.chapterId?.toLowerCase() !== filter.chapter.toLowerCase()) {
+    return false;
+  }
+  if (filter.subchapter && state.subchapterId?.toLowerCase() !== filter.subchapter.toLowerCase()) {
+    return false;
+  }
+  return true;
+}
+
+/** Collect every unique non-placeholder subtitle, chapter, and subchapter ID in document order. */
+function collectAvailableDivisions(root: RawEcfrStructureNode): EcfrAvailableDivisions {
+  const subtitles = new Set<string>();
+  const chapters = new Set<string>();
+  const subchapters = new Set<string>();
+
+  const walk = (node: RawEcfrStructureNode): void => {
+    for (const child of node.children ?? []) {
+      if (child.type === 'part') continue;
+      if (child.type === 'subtitle') {
+        const id = divisionIdentifier(child);
+        if (id) subtitles.add(id);
+      } else if (child.type === 'chapter') {
+        const id = divisionIdentifier(child);
+        if (id) chapters.add(id);
+      } else if (child.type === 'subchapter') {
+        const id = divisionIdentifier(child);
+        if (id) subchapters.add(id);
+      }
+      walk(child);
+    }
+  };
+
+  walk(root);
+  return {
+    subtitles: [...subtitles],
+    chapters: [...chapters],
+    subchapters: [...subchapters],
+  };
+}
+
+/**
+ * Walk a title's structure tree above part level in document order and collect
+ * every `type: "part"` node whose enclosing division path matches `filter`.
+ * Handles all eCFR nesting shapes: direct parts under subtitles (Title 29/7/2),
+ * chapterless subchapters (Title 45 Subtitle A), Arabic chapters (Title 48),
+ * and skips non-part siblings such as chapter-level appendices.
+ */
+function collectDivisionParts(
+  root: RawEcfrStructureNode,
+  title: number,
+  filter: EcfrDivisionFilter,
+): { matched: boolean; nodes: EcfrStructureNode[] } {
+  const nodes: EcfrStructureNode[] = [];
+  let matched = false;
+
+  const walk = (node: RawEcfrStructureNode, state: DivisionWalkState): void => {
+    for (const child of node.children ?? []) {
+      if (child.type === 'part') {
+        if (matchesDivision(state, filter)) {
+          matched = true;
+          nodes.push(
+            normalizeNode(child, title, {
+              ...OUTSIDE_PART,
+              subtitle: state.subtitleLabel,
+              chapter: state.chapterLabel,
+              subchapter: state.subchapterLabel,
+            }),
+          );
+        }
+        continue;
+      }
+
+      if (child.type === 'subtitle') {
+        const next: DivisionWalkState = {
+          subtitleId: divisionIdentifier(child),
+          subtitleLabel: divisionLabel(child),
+          chapterId: null,
+          chapterLabel: null,
+          subchapterId: null,
+          subchapterLabel: null,
+        };
+        if (matchesDivision(next, filter)) matched = true;
+        walk(child, next);
+        continue;
+      }
+
+      if (child.type === 'chapter') {
+        const next: DivisionWalkState = {
+          ...state,
+          chapterId: divisionIdentifier(child),
+          chapterLabel: divisionLabel(child),
+          subchapterId: null,
+          subchapterLabel: null,
+        };
+        if (matchesDivision(next, filter)) matched = true;
+        walk(child, next);
+        continue;
+      }
+
+      if (child.type === 'subchapter') {
+        const next: DivisionWalkState = {
+          ...state,
+          subchapterId: divisionIdentifier(child),
+          subchapterLabel: divisionLabel(child),
+        };
+        if (matchesDivision(next, filter)) matched = true;
+        walk(child, next);
+        continue;
+      }
+
+      walk(child, state);
+    }
+  };
+
+  walk(root, EMPTY_DIVISION_STATE);
+  return { matched, nodes };
 }
 
 /** Node types a part listing returns — the two levels a read call can open. */

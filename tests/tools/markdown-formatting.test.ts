@@ -9,6 +9,8 @@ import { findCommentsTool } from '@/mcp-server/tools/definitions/find-comments.t
 import { getCfrSectionTool } from '@/mcp-server/tools/definitions/get-cfr-section.tool.js';
 import { getDocketTool } from '@/mcp-server/tools/definitions/get-docket.tool.js';
 import { getDocumentTool } from '@/mcp-server/tools/definitions/get-document.tool.js';
+import { listPublicInspectionTool } from '@/mcp-server/tools/definitions/list-public-inspection.tool.js';
+import { searchDocketsTool } from '@/mcp-server/tools/definitions/search-dockets.tool.js';
 import { searchRulesTool } from '@/mcp-server/tools/definitions/search-rules.tool.js';
 import { markdownText } from '../helpers/markdown-text.js';
 
@@ -211,5 +213,48 @@ describe('upstream text in tool Markdown', () => {
       .filter((token) => token.type === 'link_open');
     expect(links.map((token) => token.attrGet('href'))).toEqual([main, attached]);
     expect(parser.render(text)).not.toContain('<b>tag</b>');
+  });
+
+  it('keeps docket search and public-inspection table cells literal', () => {
+    const inline = upstream.replaceAll('\n', ' ');
+    const docketText = searchDocketsTool.format!({
+      dockets: [
+        {
+          docketId: 'FDA-2023-P-4826',
+          title: `${inline} | piped`,
+          docketType: 'Nonrulemaking',
+          agencyId: 'FDA',
+          lastModifiedDate: '2026-06-22T16:04:01Z',
+        },
+      ],
+    })
+      .map((block) => (block.type === 'text' ? block.text : ''))
+      .join('');
+    const piText = listPublicInspectionTool.format!({
+      regularFilingsUpdatedAt: '2026-12-04T08:45:00.000-05:00',
+      specialFilingsUpdatedAt: null,
+      results: [
+        {
+          documentNumber: '2026-24712',
+          title: `${inline} | piped`,
+          type: 'Notice',
+          agencies: [{ name: inline, slug: 'test-agency' }],
+          filingType: 'special',
+          filedAt: '2026-12-02T17:10:00.000-05:00',
+          publicationDate: '2026-12-07',
+          docketNumbers: [],
+          pdfUrl: 'https://public-inspection.federalregister.gov/2026-24712.pdf',
+          htmlUrl: 'https://www.federalregister.gov/public-inspection/2026-24712',
+          numPages: 10,
+        },
+      ],
+    })
+      .map((block) => (block.type === 'text' ? block.text : ''))
+      .join('');
+    for (const text of [docketText, piText]) {
+      expect(markdownText(text)).toContain(inline);
+      expect(parser.render(text)).not.toContain('<b>tag</b>');
+      expect(parser.render(text)).not.toContain('href="https://example.com"');
+    }
   });
 });

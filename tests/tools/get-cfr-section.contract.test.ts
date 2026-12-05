@@ -23,6 +23,7 @@ import { createFetchMock, runToolContract } from '@cyanheads/mcp-ts-core/testing
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handlerContext } from '../helpers/handler-context.js';
 import { markdownText } from '../helpers/markdown-text.js';
+import { readResourceOverWire } from '../helpers/read-resource.js';
 
 const mirrorReady = vi.hoisted(() => vi.fn());
 const mirrorGetSection = vi.hoisted(() => vi.fn());
@@ -36,6 +37,9 @@ vi.mock('@/services/ecfr-mirror/ecfr-mirror.js', () => ({
 }));
 
 const { initEcfrService } = await import('@/services/ecfr/ecfr-service.js');
+const { initFederalRegisterService } = await import(
+  '@/services/federal-register/federal-register-service.js'
+);
 const { getCfrSectionTool } = await import(
   '@/mcp-server/tools/definitions/get-cfr-section.tool.js'
 );
@@ -146,7 +150,25 @@ function serveVersioner(full: (req: FullRequest) => Response | null): void {
         return answer ?? new Response(NO_MATCH_BODY, { status: 404 });
       },
     },
+    {
+      match: (request) => {
+        const url = new URL(request.url);
+        return (
+          url.hostname === 'www.federalregister.gov' && url.pathname === '/api/v1/documents.json'
+        );
+      },
+      respond: () => Response.json({ count: 0 }),
+    },
   );
+}
+
+/** The Federal Register `/documents.json` pending-rules requests received, in order. */
+function pendingRulesRequests(): URL[] {
+  return http.calls
+    .map((c) => new URL(c.request.url))
+    .filter(
+      (u) => u.hostname === 'www.federalregister.gov' && u.pathname === '/api/v1/documents.json',
+    );
 }
 
 /** The `/full/` requests the versioner received, in order. */
@@ -190,6 +212,7 @@ beforeEach(() => {
   // A fresh service per test, so nothing one test fetched is cached into the next.
   const stub = {} as AppConfig & StorageService;
   initEcfrService(stub, stub);
+  initFederalRegisterService(stub, stub);
   mirrorReady.mockReset().mockResolvedValue(false);
   mirrorGetSection.mockReset().mockResolvedValue(null);
   // When a test makes the mirror ready, it holds title 40 at its latest issue.
@@ -649,34 +672,37 @@ describe('a section cite written the way people write it (#22)', () => {
     expect(String(out.notice)).toMatch(/whole section/);
   });
 
-  it('decodes a percent-encoded URI segment before resolving it', async () => {
-    // A client has to encode "§ " in a URI, and the SDK's template match hands
-    // the segment over still encoded.
+  it('decodes a percent-encoded URI segment once over resources/read with decodeResourceParams', async () => {
+    // A client encodes "§ " in a URI; `decodeResourceParams: true` decodes each
+    // URI template variable once before validation, and the handler must not
+    // double-decode (so an encoded `%2520` stays literal `%20`, not a space).
     serveVersioner((req) => (req.section === '141.61' ? xml(XML_141_61) : null));
-    const ctx = handlerContext(cfrSectionResource);
-    const params = cfrSectionResource.params!.parse({
-      title: '40',
-      part: '141',
-      section: '%C2%A7%20141.61(c)',
-    });
-    const out = (await cfrSectionResource.handler(params, ctx)) as Record<string, unknown>;
+    const reply = await readResourceOverWire(
+      cfrSectionResource,
+      'regulations://cfr/40/141/%C2%A7%20141.61(c)',
+    );
+    expect(reply.error).toBeUndefined();
+    const out = JSON.parse(reply.result?.contents?.[0]?.text ?? '{}') as Record<string, unknown>;
 
     expect(out.section).toBe('141.61');
     expect(fullRequests()[0]?.section).toBe('141.61(c)');
+
+    // A double-encoded `%2520` decodes once to `%20`, never to a space.
+    const literalPercent = await readResourceOverWire(
+      cfrSectionResource,
+      'regulations://cfr/40/141/141.61%2520(c)',
+    );
+    expect(literalPercent.error?.data?.reason).toBe('not_found');
+    expect(fullRequests().at(-1)?.section).toBe('141.61%20');
   });
 
-  it('answers a malformed percent-encoding as not_found, not an internal error', async () => {
+  it('rejects a malformed percent-encoding as -32007 invalid params before any upstream call (#84)', async () => {
     serveVersioner(() => null);
-    const ctx = handlerContext(cfrSectionResource);
-    const params = cfrSectionResource.params!.parse({
-      title: '40',
-      part: '141',
-      section: '%E0%A4',
-    });
+    const reply = await readResourceOverWire(cfrSectionResource, 'regulations://cfr/40/141/%E0%A4');
 
-    await expect(cfrSectionResource.handler(params, ctx)).rejects.toMatchObject({
-      data: { reason: 'not_found' },
-    });
+    expect(reply.error).toBeDefined();
+    expect(reply.error?.code).toBe(-32007);
+    expect(http.calls).toHaveLength(0);
   });
 });
 
@@ -871,20 +897,19 @@ describe('a full cite or a spelled-out part reads back (#53)', () => {
     expect(text(result)).toContain('Source: 40 FR 59570, Dec. 24, 1975, unless otherwise noted.');
   });
 
-  it('resolves the same forms through the cfr-section resource', async () => {
+  it('resolves the same forms through the cfr-section resource over resources/read (#84)', async () => {
     serveOne('141', '141.61');
-    const ctx = handlerContext(cfrSectionResource);
-    const read = (part: string, section: string) =>
-      cfrSectionResource.handler(
-        cfrSectionResource.params!.parse({ title: '40', part, section }),
-        ctx,
-      ) as Promise<Record<string, unknown>>;
+    const read = async (uri: string) => {
+      const reply = await readResourceOverWire(cfrSectionResource, uri);
+      expect(reply.error).toBeUndefined();
+      return JSON.parse(reply.result?.contents?.[0]?.text ?? '{}') as Record<string, unknown>;
+    };
 
-    const byPart = await read('Part%20141', '141.61');
+    const byPart = await read('regulations://cfr/40/Part%20141/141.61');
     expect(byPart).toMatchObject({ part: '141', section: '141.61', cfrCite: '40 CFR 141.61' });
     expect(byPart.notice).toBe('Part "Part 141" was read as 141.');
 
-    const byCite = await read('141', '40%20CFR%20141.61');
+    const byCite = await read('regulations://cfr/40/141/40%20CFR%20141.61');
     expect(byCite).toMatchObject({ section: '141.61' });
     expect(byCite.notice).toBe(
       'Section "40 CFR 141.61" was read as 141.61: removed the leading "40 CFR".',
@@ -1848,5 +1873,476 @@ describe('an ancestry failure keeps the read and says so (#71)', () => {
     expect(markdownText(text(result))).toContain('fetch GET https://www.ecfr.gov/…?… was aborted.');
     expect(text(result)).not.toContain(NOTICE);
     expect(ancestryRequests()).toHaveLength(1);
+  });
+});
+
+describe('eCFR <XREF> pending-amendment notices (#87)', () => {
+  const XREF_ONLY_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<DIV8 N="50.20" TYPE="SECTION">
+<HEAD>§ 50.20 xxx</HEAD>
+<XREF ID="20240306" REFID="16" AMDINSN="2">Link to an amendment published at 89 FR 16380, Mar. 6, 2024.</XREF>
+</DIV8>`;
+
+  const XREF_WITH_BODY_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<DIV8 N="721.10070" TYPE="SECTION">
+<HEAD>§ 721.10070 1,3-Butanediol, 3-methyl-.</HEAD>
+<XREF ID="20261110" REFID="28" AMDINSN="4">Link to an amendment published at 91 FR 72437, Nov. 10, 2026.</XREF>
+<P>(a) Substance rules.</P>
+</DIV8>`;
+
+  const XREF_APPENDIX_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<DIV9 N="Appendix C to Part 20" TYPE="APPENDIX" hierarchy_metadata="{&quot;path&quot;:&quot;/on/_SUBSTITUTE_DATE_/title-10/part-20/appendix-Appendix C to Part 20&quot;}">
+<HEAD>Appendix C to Part 20—Quantities</HEAD>
+<XREF ID="20261005" REFID="1" AMDINSN="2">Link to an amendment published at 91 FR 63145, Oct. 5, 2026.</XREF>
+<P>Table intro.</P>
+</DIV9>`;
+
+  it('emits <XREF> in notice on both surfaces for an amendment-only historical section with 0 FR calls', async () => {
+    serveVersioner((req) => (req.section === '50.20' ? xml(XREF_ONLY_XML) : null));
+    const result = await runToolContract(getCfrSectionTool, {
+      title: 40,
+      part: '50',
+      section: '50.20',
+      date: '2024-03-06',
+    });
+    const out = structured(result);
+
+    expect(out.heading).toBe('§ 50.20 xxx');
+    expect(out.bodyText).toBe('');
+    expect(out.bodyTextLength).toBe(0);
+    expect(out.notice).toBe('Link to an amendment published at 89 FR 16380, Mar. 6, 2024.');
+    expect(out).not.toHaveProperty('pendingAmendments');
+    expect(out).not.toHaveProperty('pendingRules');
+    expect(markdownText(text(result))).toContain(
+      'Link to an amendment published at 89 FR 16380, Mar. 6, 2024.',
+    );
+    expect(pendingRulesRequests()).toHaveLength(0);
+  });
+
+  it('preserves exact bodyText and emits <XREF> on live, mirror, and resource reads', async () => {
+    serveVersioner((req) => (req.section === '721.10070' ? xml(XREF_WITH_BODY_XML) : null));
+    const live = await runToolContract(getCfrSectionTool, {
+      title: 40,
+      part: '721',
+      section: '721.10070',
+    });
+    expect(structured(live).bodyText).toBe('(a) Substance rules.');
+    expect(structured(live).notice).toBe(
+      'Link to an amendment published at 91 FR 72437, Nov. 10, 2026.',
+    );
+    expect(markdownText(text(live))).toContain(
+      'Link to an amendment published at 91 FR 72437, Nov. 10, 2026.',
+    );
+
+    // Mirror parity
+    mirrorReady.mockResolvedValue(true);
+    mirrorGetSection.mockResolvedValue({
+      title: 40,
+      part: '721',
+      section: '721.10070',
+      heading: '§ 721.10070 1,3-Butanediol, 3-methyl-.',
+      date: '2026-09-17',
+      bodyText: '(a) Substance rules.',
+      pendingAmendments: ['Link to an amendment published at 91 FR 72437, Nov. 10, 2026.'],
+    });
+    const mirror = await runToolContract(getCfrSectionTool, {
+      title: 40,
+      part: '721',
+      section: '721.10070',
+    });
+    expect(structured(mirror).source).toBe('mirror');
+    expect(structured(mirror).bodyText).toBe('(a) Substance rules.');
+    expect(structured(mirror).notice).toBe(
+      'Link to an amendment published at 91 FR 72437, Nov. 10, 2026.',
+    );
+
+    // Resource parity
+    const reply = await readResourceOverWire(
+      cfrSectionResource,
+      'regulations://cfr/40/721/721.10070',
+    );
+    expect(reply.error).toBeUndefined();
+    const resOut = JSON.parse(reply.result?.contents?.[0]?.text ?? '{}') as Record<string, unknown>;
+    expect(resOut.bodyText).toBe('(a) Substance rules.');
+    expect(resOut.notice).toBe('Link to an amendment published at 91 FR 72437, Nov. 10, 2026.');
+  });
+
+  it('emits appendix <XREF> in notice without altering bodyText', async () => {
+    serveVersioner((req) =>
+      req.appendix === 'Appendix C to Part 20' ? xml(XREF_APPENDIX_XML) : null,
+    );
+    const result = await runToolContract(getCfrSectionTool, {
+      title: 10,
+      part: '20',
+      appendix: 'Appendix C to Part 20',
+    });
+    const out = structured(result);
+    expect(out.bodyText).toBe('Table intro.');
+    expect(out.notice).toBe('Link to an amendment published at 91 FR 63145, Oct. 5, 2026.');
+    expect(markdownText(text(result))).toContain(
+      'Link to an amendment published at 91 FR 63145, Oct. 5, 2026.',
+    );
+  });
+
+  it('reports section-tagged deduplicated <XREF> markers on whole-part reads without altering bodyText or sections[].offset', async () => {
+    const wholePartWithXref = `<?xml version="1.0" encoding="UTF-8"?>
+<DIV5 TYPE="PART" N="50">
+  <HEAD>PART 50—TEST</HEAD>
+  <DIV8 TYPE="SECTION" N="50.1">
+    <HEAD>§ 50.1 First.</HEAD>
+    <P>First body.</P>
+  </DIV8>
+  <DIV8 TYPE="SECTION" N="50.20">
+    <HEAD>§ 50.20 xxx</HEAD>
+    <XREF ID="1">Link to an amendment published at 89 FR 16380, Mar. 6, 2024.</XREF>
+    <XREF ID="2">Link to an amendment published at 89 FR 16380, Mar. 6, 2024.</XREF>
+  </DIV8>
+  <DIV8 TYPE="SECTION" N="50.21">
+    <HEAD>§ 50.21 Third.</HEAD>
+    <XREF ID="3">Link to an amendment published at 89 FR 16380, Mar. 6, 2024.</XREF>
+    <P>Third body.</P>
+  </DIV8>
+</DIV5>`;
+    serveVersioner((req) =>
+      req.part === '50' && req.section === null ? xml(wholePartWithXref) : null,
+    );
+    const result = await runToolContract(getCfrSectionTool, {
+      title: 40,
+      part: '50',
+      date: '2024-03-06',
+    });
+    const out = structured(result);
+    const body = out.bodyText as string;
+    const expectedBody =
+      '§ 50.1 First.\nFirst body.\n\n§ 50.20 xxx\n\n\n§ 50.21 Third.\nThird body.';
+    expect(body).toBe(expectedBody);
+    const sections = out.sections as Array<{ offset: number; section: string }>;
+    expect(sections.map((s) => ({ section: s.section, offset: s.offset }))).toEqual([
+      { section: '50.1', offset: 0 },
+      { section: '50.20', offset: '§ 50.1 First.\nFirst body.\n\n'.length },
+      {
+        section: '50.21',
+        offset: '§ 50.1 First.\nFirst body.\n\n§ 50.20 xxx\n\n\n'.length,
+      },
+    ]);
+    expect(out.notice).toBe(
+      '§ 50.20: Link to an amendment published at 89 FR 16380, Mar. 6, 2024. § 50.21: Link to an amendment published at 89 FR 16380, Mar. 6, 2024.',
+    );
+  });
+
+  it('composes <XREF> with clamp, part/section rewrite, ancestry fallback, and past-end offset', async () => {
+    http.route({
+      match: (request) => {
+        const url = new URL(request.url);
+        return (
+          url.hostname === 'www.ecfr.gov' && url.pathname.startsWith('/api/versioner/v1/ancestry/')
+        );
+      },
+      respond: () => new Response('down', { status: 503 }),
+    });
+    serveVersioner((req) => (req.section === '721.10070' ? xml(XREF_WITH_BODY_XML) : null));
+
+    const result = await runToolContract(getCfrSectionTool, {
+      title: 40,
+      part: 'Part 721',
+      section: '10070',
+      offset: 500,
+      max_chars: 999_999,
+    });
+    const said = notice(structured(result));
+    expect(said).toContain('Requested max_chars 999999; applied max_chars 200000');
+    expect(said).toContain('Part "Part 721" was read as 721.');
+    expect(said).toContain('Section "10070" was read as 721.10070');
+    expect(said).toContain('hierarchyPath lists only the cited levels');
+    expect(said).toContain('Link to an amendment published at 91 FR 72437, Nov. 10, 2026.');
+    expect(said).toContain('offset 500 is past the end');
+  });
+});
+
+describe('pending Federal Register final rules on current numeric-part reads (#85)', () => {
+  function servePendingRules(respond: (request: Request) => Response | Promise<Response>): void {
+    http.route({
+      match: (request) => {
+        const url = new URL(request.url);
+        return (
+          url.hostname === 'www.federalregister.gov' && url.pathname === '/api/v1/documents.json'
+        );
+      },
+      respond,
+    });
+  }
+
+  const THREE_RULES_ENVELOPE = {
+    count: 3,
+    results: [
+      {
+        document_number: '2026-22888',
+        citation: '91 FR 72433',
+        effective_on: '2027-01-11',
+        title: 'Modification of Significant New Uses (23-1.M)',
+      },
+      {
+        document_number: '2026-22576',
+        citation: null,
+        effective_on: '2027-01-04',
+        title: 'Significant New Use Rules (25-3.5e)',
+      },
+      {
+        document_number: '2026-21051',
+        citation: '91 FR 65461',
+        effective_on: '2026-12-14',
+        title: 'Significant New Use Rules (26-1)',
+      },
+    ],
+  };
+
+  const EXPECTED_SORTED_RULES = [
+    {
+      documentNumber: '2026-21051',
+      citation: '91 FR 65461',
+      effectiveOn: '2026-12-14',
+      title: 'Significant New Use Rules (26-1)',
+    },
+    {
+      documentNumber: '2026-22576',
+      citation: null,
+      effectiveOn: '2027-01-04',
+      title: 'Significant New Use Rules (25-3.5e)',
+    },
+    {
+      documentNumber: '2026-22888',
+      citation: '91 FR 72433',
+      effectiveOn: '2027-01-11',
+      title: 'Modification of Significant New Uses (23-1.M)',
+    },
+  ];
+
+  it('queries FR with effective_date[gte]=<date + 1 day> and renders sorted pendingRules alongside #87 <XREF> on live, mirror, whole-part, appendix, and resource reads', async () => {
+    const xrefSectionXml = `<DIV8 N="721.10070" TYPE="SECTION">
+<HEAD>§ 721.10070 1,3-Butanediol, 3-methyl-.</HEAD>
+<XREF ID="20261110">Link to an amendment published at 91 FR 72437, Nov. 10, 2026.</XREF>
+<P>(a) Substance rules.</P>
+</DIV8>`;
+    servePendingRules(() => Response.json(THREE_RULES_ENVELOPE));
+    serveVersioner((req) => {
+      if (req.section === '721.10070') return xml(xrefSectionXml);
+      if (req.part === '721' && req.section === null) {
+        return xml(`<DIV5 TYPE="PART" N="721"><HEAD>PART 721</HEAD>${xrefSectionXml}</DIV5>`);
+      }
+      if (req.appendix === 'Appendix A-1 to Part 50') return xml(APPENDIX_XML);
+      return null;
+    });
+
+    // Live single section (#85 + #87 combined)
+    const live = await runToolContract(getCfrSectionTool, {
+      title: 40,
+      part: '721',
+      section: '721.10070',
+    });
+    const liveOut = structured(live);
+    expect(liveOut.pendingRules).toEqual(EXPECTED_SORTED_RULES);
+    expect(liveOut.notice).toBe('Link to an amendment published at 91 FR 72437, Nov. 10, 2026.');
+    const liveText = markdownText(text(live));
+    expect(liveText).toContain('2026-21051');
+    expect(liveText).toContain('91 FR 65461');
+    expect(liveText).toContain('2026-12-14');
+    expect(liveText).toContain('Significant New Use Rules (26-1)');
+    expect(liveText).toContain('2026-22576');
+    expect(liveText).toContain('part-level scope');
+    expect(liveText).toContain('Link to an amendment published at 91 FR 72437, Nov. 10, 2026.');
+    const frUrl = pendingRulesRequests()[0]!;
+    expect(frUrl.searchParams.getAll('conditions[type][]')).toEqual(['RULE']);
+    expect(frUrl.searchParams.get('conditions[cfr][title]')).toBe('40');
+    expect(frUrl.searchParams.get('conditions[cfr][part]')).toBe('721');
+    expect(frUrl.searchParams.get('conditions[effective_date][gte]')).toBe('2026-09-18');
+    expect(frUrl.searchParams.get('per_page')).toBe('100');
+
+    // Mirror single section (reuses cached FR lookup for 40/721/2026-09-17)
+    mirrorReady.mockResolvedValue(true);
+    mirrorGetSection.mockResolvedValue({
+      title: 40,
+      part: '721',
+      section: '721.10070',
+      heading: '§ 721.10070 1,3-Butanediol, 3-methyl-.',
+      date: '2026-09-17',
+      bodyText: '(a) Substance rules.',
+      pendingAmendments: ['Link to an amendment published at 91 FR 72437, Nov. 10, 2026.'],
+    });
+    const mirror = await runToolContract(getCfrSectionTool, {
+      title: 40,
+      part: '721',
+      section: '721.10070',
+    });
+    expect(structured(mirror).source).toBe('mirror');
+    expect(structured(mirror).pendingRules).toEqual(EXPECTED_SORTED_RULES);
+    expect(structured(mirror).notice).toBe(
+      'Link to an amendment published at 91 FR 72437, Nov. 10, 2026.',
+    );
+
+    // Resource read
+    const resReply = await readResourceOverWire(
+      cfrSectionResource,
+      'regulations://cfr/40/721/721.10070',
+    );
+    expect(resReply.error).toBeUndefined();
+    const resOut = JSON.parse(resReply.result?.contents?.[0]?.text ?? '{}') as Record<
+      string,
+      unknown
+    >;
+    expect(resOut.pendingRules).toEqual(EXPECTED_SORTED_RULES);
+    expect(resOut.notice).toBe('Link to an amendment published at 91 FR 72437, Nov. 10, 2026.');
+
+    // Whole part paging reuses cached FR lookup (still 1 FR call for 40/721)
+    const partPage1 = await runToolContract(getCfrSectionTool, {
+      title: 40,
+      part: '721',
+      max_chars: 20,
+    });
+    const partPage2 = await runToolContract(getCfrSectionTool, {
+      title: 40,
+      part: '721',
+      offset: 20,
+      max_chars: 20,
+    });
+    expect(structured(partPage1).pendingRules).toEqual(EXPECTED_SORTED_RULES);
+    expect(structured(partPage2).pendingRules).toEqual(EXPECTED_SORTED_RULES);
+    expect(pendingRulesRequests()).toHaveLength(1);
+
+    // Part-scoped appendix on a numeric part (40 CFR 50)
+    const appendixRes = await runToolContract(getCfrSectionTool, {
+      title: 40,
+      part: '50',
+      appendix: 'Appendix A-1 to Part 50',
+    });
+    expect(structured(appendixRes).pendingRules).toEqual(EXPECTED_SORTED_RULES);
+    expect(pendingRulesRequests()).toHaveLength(2);
+  });
+
+  it('makes zero FR requests and omits pendingRules on historical date, chapter-level appendix, and alphanumeric parts', async () => {
+    const chapterAppendixXml = `<?xml version="1.0" encoding="UTF-8"?>
+<DIV9 N="Appendix A to Chapter XIV" TYPE="APPENDIX">
+<HEAD>Appendix A to Chapter XIV</HEAD>
+<P>Chapter-level text.</P>
+</DIV9>`;
+    serveVersioner((req) => {
+      if (req.section === '141.61') return xml(XML_141_61);
+      if (req.section === '1203a.100')
+        return xml(sectionXml('1203a.100', '§ 1203a.100 Scope.', 'Body.'));
+      if (req.appendix === 'Appendix A to Chapter XIV') return xml(chapterAppendixXml);
+      return null;
+    });
+
+    const historical = structured(
+      await runToolContract(getCfrSectionTool, {
+        title: 40,
+        part: '141',
+        section: '141.61',
+        date: '2024-03-06',
+      }),
+    );
+    expect(historical).not.toHaveProperty('pendingRules');
+
+    const chapterAppendix = structured(
+      await runToolContract(getCfrSectionTool, {
+        title: 40,
+        appendix: 'Appendix A to Chapter XIV',
+      }),
+    );
+    expect(chapterAppendix.part).toBeNull();
+    expect(chapterAppendix).not.toHaveProperty('pendingRules');
+
+    const alphaPart = structured(
+      await runToolContract(getCfrSectionTool, {
+        title: 14,
+        part: '1203a',
+        section: '1203a.100',
+      }),
+    );
+    expect(alphaPart).not.toHaveProperty('pendingRules');
+
+    expect(pendingRulesRequests()).toHaveLength(0);
+  });
+
+  it.each([
+    ['HTTP 400', () => new Response('{"error":"bad"}', { status: 400 })],
+    ['HTTP 429', () => new Response('{"error":"rate"}', { status: 429 })],
+    ['HTTP 503', () => new Response('{"error":"down"}', { status: 503 })],
+    [
+      'HTML error page',
+      () => new Response('<!DOCTYPE html><html><body>503</body></html>', { status: 200 }),
+    ],
+    ['malformed JSON', () => new Response('{"count": [', { status: 200 })],
+  ])(
+    'degrades cleanly on FR %s with text intact, no pendingRules, and a degradation notice',
+    async (_label, responder) => {
+      servePendingRules(responder);
+      serveVersioner((req) => (req.section === '141.61' ? xml(XML_141_61) : null));
+
+      const toolRes = await runToolContract(getCfrSectionTool, {
+        title: 40,
+        part: '141',
+        section: '141.61',
+      });
+      const out = structured(toolRes);
+      expect(out.bodyTextLength).toBe(8_956);
+      expect(out).not.toHaveProperty('pendingRules');
+      expect(notice(out)).toContain('regulations_search_rules');
+      expect(markdownText(text(toolRes))).toContain('regulations_search_rules');
+
+      const resReply = await readResourceOverWire(
+        cfrSectionResource,
+        'regulations://cfr/40/141/141.61',
+      );
+      expect(resReply.error).toBeUndefined();
+      const resOut = JSON.parse(resReply.result?.contents?.[0]?.text ?? '{}') as Record<
+        string,
+        unknown
+      >;
+      expect(resOut.bodyTextLength).toBe(8_956);
+      expect(resOut).not.toHaveProperty('pendingRules');
+      expect(String(resOut.notice)).toContain('regulations_search_rules');
+    },
+  );
+
+  it('appends truncation notice pointing to regulations_search_rules when FR count exceeds 100', async () => {
+    const hundred = Array.from({ length: 100 }, (_, i) => ({
+      document_number: `2026-${String(10000 + i)}`,
+      citation: `91 FR ${50000 + i}`,
+      effective_on: '2026-10-01',
+      title: `Rule ${i + 1}`,
+    }));
+    servePendingRules(() => Response.json({ count: 137, results: hundred }));
+    serveVersioner((req) => (req.section === '141.61' ? xml(XML_141_61) : null));
+
+    const result = await runToolContract(getCfrSectionTool, {
+      title: 40,
+      part: '141',
+      section: '141.61',
+    });
+    const out = structured(result);
+    expect((out.pendingRules as unknown[]).length).toBe(100);
+    expect(notice(out)).toContain('137');
+    expect(notice(out)).toContain('regulations_search_rules');
+    expect(markdownText(text(result))).toContain('137');
+  });
+
+  it('propagates caller cancellation during the FR pending-rules lookup as RequestCancelled', async () => {
+    const controller = new AbortController();
+    servePendingRules(
+      () =>
+        new Promise<Response>(() => {
+          controller.abort(new DOMException('caller cancelled', 'AbortError'));
+        }),
+    );
+    serveVersioner((req) => (req.section === '141.61' ? xml(XML_141_61) : null));
+
+    const result = await runToolContract(
+      getCfrSectionTool,
+      { title: 40, part: '141', section: '141.61' },
+      { context: { signal: controller.signal } },
+    );
+    const error = failure(result);
+    expect(error.code).toBe(-32011);
+    expect(pendingRulesRequests()).toHaveLength(1);
   });
 });

@@ -8,15 +8,15 @@
  * `bun:sqlite` — both behind the framework's runtime-agnostic SQLite handle.
  *
  * Build-correctness contract: the auxiliary tables (`cfr_part_index`,
- * `cfr_mirror_meta`) are created idempotently (`CREATE TABLE IF NOT EXISTS`) at
- * the top of the `sync` routine via the raw handle — not via a framework
- * migration. They are server-owned, sit outside the store's declarative schema,
- * and are rewritten by the same routine that fills them, so their DDL belongs
- * beside it: no schema version to bump, no migration list to keep ordered, and
- * the cold `mirror:init` and every later refresh take the identical path.
- * MirrorStore migrations do run on a brand-new database as well as on upgrade,
- * so a migration would work here — it would only split ownership of these two
- * tables across two places.
+ * `cfr_mirror_meta`, `cfr_section_xrefs`) are created idempotently
+ * (`CREATE TABLE IF NOT EXISTS`) at the top of the `sync` routine via the raw
+ * handle — not via a framework migration. They are server-owned, sit outside
+ * the store's declarative schema, and are rewritten by the same routine that
+ * fills them, so their DDL belongs beside it: no schema version to bump, no
+ * migration list to keep ordered, and the cold `mirror:init` and every later
+ * refresh take the identical path. MirrorStore migrations do run on a brand-new
+ * database as well as on upgrade, so a migration would work here — it would
+ * only split ownership of these tables across two places.
  *
  * Those two aux tables also carry the mirror's title coverage — which titles the
  * index holds, and which titles the whole Code had at ingest time — and the
@@ -53,6 +53,8 @@ const TABLE = 'cfr_sections';
 const PART_INDEX_TABLE = 'cfr_part_index';
 /** Auxiliary key/value table for facts about the ingest itself. */
 const META_TABLE = 'cfr_mirror_meta';
+/** Auxiliary table for per-section `<XREF>` pending-amendment markers. */
+const PENDING_AMENDMENTS_TABLE = 'cfr_section_xrefs';
 /** Meta key holding the non-reserved eCFR title list the last sync saw upstream. */
 const CORPUS_TITLES_KEY = 'corpus_titles';
 /** Meta key holding the {@link INGEST_VERSION} that produced the current rows. */
@@ -110,8 +112,13 @@ function mirrorLoggerContext(meta: Readonly<Record<string, unknown>> | undefined
  *    `<SECAUTH>` and `<APPRO>` notes. A quarter of sections across a 23-document
  *    sample read differently, and each of these is a claim the read tool's
  *    `bodyText` contract makes about the text it returns.
+ * 5. Section `<XREF>` pending-amendment markers are persisted in
+ *    `cfr_section_xrefs` and returned on {@link mirrorGetSection} so mirror and
+ *    live single-section reads emit the same pending-amendment notices. Pre-v5
+ *    stores have no stored `<XREF>` rows and stay stale until `mirror:refresh`
+ *    populates them.
  */
-const INGEST_VERSION = 4;
+const INGEST_VERSION = 5;
 
 /** Composite primary-key value for a section row: `title:part:section`. */
 function rowId(title: number, part: string, section: string): string {
@@ -121,7 +128,7 @@ function rowId(title: number, part: string, section: string): string {
 /**
  * Create the server-owned auxiliary tables idempotently. Called once at the top
  * of `sync`, via the raw handle rather than through a framework migration: the
- * routine below rewrites both tables on every run, so their DDL belongs beside
+ * routine below rewrites these tables on every run, so their DDL belongs beside
  * it. `CREATE TABLE IF NOT EXISTS` is safe on every run.
  */
 function ensureAuxTables(handle: SqliteHandle): void {
@@ -137,6 +144,15 @@ function ensureAuxTables(handle: SqliteHandle): void {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS ${PENDING_AMENDMENTS_TABLE} (
+      id TEXT NOT NULL,
+      title INTEGER NOT NULL,
+      position INTEGER NOT NULL,
+      text TEXT NOT NULL,
+      PRIMARY KEY (id, position)
+    );
+    CREATE INDEX IF NOT EXISTS idx_${PENDING_AMENDMENTS_TABLE}_title
+      ON ${PENDING_AMENDMENTS_TABLE} (title);
   `);
 }
 
@@ -261,6 +277,7 @@ export const ecfrMirror: Mirror = defineMirror({
       const { sections } = parseCfrXml(xml);
       const records: MirrorRow[] = [];
       const partCounts = new Map<string, number>();
+      const pendingById = new Map<string, string[]>();
       let unplaced = 0;
 
       for (const s of sections) {
@@ -272,8 +289,9 @@ export const ecfrMirror: Mirror = defineMirror({
           unplaced++;
           continue;
         }
+        const id = rowId(title.number, s.part, s.section);
         records.push({
-          id: rowId(title.number, s.part, s.section),
+          id,
           title: title.number,
           part: s.part,
           section: s.section,
@@ -281,6 +299,7 @@ export const ecfrMirror: Mirror = defineMirror({
           body_text: s.bodyText,
           issue_date: issueDate,
         });
+        if (s.pendingAmendments?.length) pendingById.set(id, s.pendingAmendments);
         partCounts.set(s.part, (partCounts.get(s.part) ?? 0) + 1);
       }
 
@@ -317,6 +336,19 @@ export const ecfrMirror: Mirror = defineMirror({
         handle.prepare(`DELETE FROM ${PART_INDEX_TABLE} WHERE title = ?;`).run(title.number);
         for (const [part, count] of partCounts) {
           upsertPartIndex(handle, title.number, part, count, issueDate);
+        }
+        handle
+          .prepare(`DELETE FROM ${PENDING_AMENDMENTS_TABLE} WHERE title = ?;`)
+          .run(title.number);
+        if (pendingById.size > 0) {
+          const insertXref = handle.prepare(
+            `INSERT OR REPLACE INTO ${PENDING_AMENDMENTS_TABLE} (id, title, position, text) VALUES (?, ?, ?, ?);`,
+          );
+          for (const [id, markers] of pendingById) {
+            for (const [i, marker] of markers.entries()) {
+              insertXref.run(id, title.number, i, marker);
+            }
+          }
         }
       });
       rewritten.add(title.number);
@@ -457,6 +489,21 @@ function readCorpusTitles(handle: SqliteHandle): number[] | undefined {
     .filter((n) => Number.isInteger(n));
 }
 
+/** Read a section's stored `<XREF>` markers in document order, or empty when absent. */
+function readPendingAmendments(handle: SqliteHandle, id: string): string[] {
+  try {
+    return handle
+      .prepare<{ text: string }>(
+        `SELECT text FROM ${PENDING_AMENDMENTS_TABLE} WHERE id = ? ORDER BY position ASC;`,
+      )
+      .all(id)
+      .map((r) => String(r.text));
+  } catch {
+    // An index predating the xrefs table has no such table to read.
+    return [];
+  }
+}
+
 /**
  * Look up a section's codified text from the mirror by exact cite. Returns null
  * when the section isn't present (caller falls back to the live versioner).
@@ -466,9 +513,11 @@ export async function mirrorGetSection(
   part: string,
   section: string,
 ): Promise<EcfrSectionResult | null> {
-  const rows = await ecfrMirror.getByIds([rowId(title, part, section)]);
+  const id = rowId(title, part, section);
+  const rows = await ecfrMirror.getByIds([id]);
   const row = rows[0];
   if (!row) return null;
+  const pendingAmendments = readPendingAmendments(await ecfrMirror.raw(), id);
   return {
     title,
     part,
@@ -476,6 +525,7 @@ export async function mirrorGetSection(
     heading: String(row.heading ?? `§ ${section}`),
     date: String(row.issue_date ?? ''),
     bodyText: String(row.body_text ?? ''),
+    ...(pendingAmendments.length > 0 && { pendingAmendments }),
   };
 }
 

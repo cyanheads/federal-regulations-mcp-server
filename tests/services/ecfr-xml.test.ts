@@ -147,6 +147,81 @@ describe('parseCfrXml sections', () => {
   });
 });
 
+describe('parseCfrXml <XREF> pending-amendment markers (#87)', () => {
+  it('extracts <XREF> from an amendment-only section while keeping bodyText empty', () => {
+    // 40 CFR 50.20 on 2024-03-06, verbatim in shape.
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<DIV8 N="50.20" TYPE="SECTION">
+<HEAD>§ 50.20 xxx</HEAD>
+<XREF ID="20240306" REFID="16" AMDINSN="2">Link to an amendment published at 89 FR 16380, Mar. 6, 2024.</XREF>
+</DIV8>`;
+    const { sections } = parseCfrXml(xml);
+    expect(sections).toHaveLength(1);
+    expect(sections[0]!.heading).toBe('§ 50.20 xxx');
+    expect(sections[0]!.bodyText).toBe('');
+    expect(sections[0]!.pendingAmendments).toEqual([
+      'Link to an amendment published at 89 FR 16380, Mar. 6, 2024.',
+    ]);
+  });
+
+  it('keeps <XREF> out of bodyText when a section also carries body paragraphs', () => {
+    const xml = `<DIV8 N="721.10070" TYPE="SECTION">
+<HEAD>§ 721.10070 1,3-Butanediol, 3-methyl-.</HEAD>
+<XREF ID="20261110" REFID="28" AMDINSN="4">Link to an amendment published at 91 FR 72437, Nov. 10, 2026.</XREF>
+<P>(a) Substance rules.</P>
+<CITA TYPE="N">[72 FR 53483, Sept. 19, 2007]</CITA>
+</DIV8>`;
+    const { sections } = parseCfrXml(xml);
+    expect(sections[0]!.bodyText).toBe('(a) Substance rules.\n\n[72 FR 53483, Sept. 19, 2007]');
+    expect(sections[0]!.pendingAmendments).toEqual([
+      'Link to an amendment published at 91 FR 72437, Nov. 10, 2026.',
+    ]);
+  });
+
+  it('extracts <XREF> from an appendix without altering bodyText', () => {
+    const xml = `<DIV9 N="Appendix C to Part 20" TYPE="APPENDIX" hierarchy_metadata="{&quot;path&quot;:&quot;/on/_SUBSTITUTE_DATE_/title-10/part-20/appendix-Appendix C to Part 20&quot;}">
+<HEAD>Appendix C to Part 20—Quantities</HEAD>
+<XREF ID="20261005" REFID="1" AMDINSN="2">Link to an amendment published at 91 FR 63145, Oct. 5, 2026.</XREF>
+<P>Table intro.</P>
+</DIV9>`;
+    const { appendices } = parseCfrXml(xml);
+    expect(appendices).toHaveLength(1);
+    expect(appendices[0]!.bodyText).toBe('Table intro.');
+    expect(appendices[0]!.pendingAmendments).toEqual([
+      'Link to an amendment published at 91 FR 63145, Oct. 5, 2026.',
+    ]);
+  });
+
+  it('preserves document order, deduplicates identical text, strips nested tags, and decodes entities', () => {
+    const xml = `<DIV8 N="50.20" TYPE="SECTION">
+<HEAD>§ 50.20 Test.</HEAD>
+<XREF ID="1">Link to <I>first</I> amendment &amp; note at 89 FR 16380&#x2014;Mar. 6, 2024.</XREF>
+<XREF ID="2">Link to second amendment at 90 FR 1000, Jan. 2, 2025.</XREF>
+<XREF ID="3">Link to <E T="03">first</E> amendment &amp; note at 89 FR 16380—Mar. 6, 2024.</XREF>
+<P>Body.</P>
+</DIV8>`;
+    const { sections } = parseCfrXml(xml);
+    expect(sections[0]!.pendingAmendments).toEqual([
+      'Link to first amendment & note at 89 FR 16380—Mar. 6, 2024.',
+      'Link to second amendment at 90 FR 1000, Jan. 2, 2025.',
+    ]);
+    expect(sections[0]!.bodyText).toBe('Body.');
+  });
+
+  it('omits pendingAmendments for empty, whitespace-only, or self-closing <XREF/>', () => {
+    const xml = `<DIV8 N="50.1" TYPE="SECTION">
+<HEAD>§ 50.1 Clean.</HEAD>
+<XREF ID="1"/>
+<XREF ID="2">   </XREF>
+<XREF ID="3"></XREF>
+<P>Body.</P>
+</DIV8>`;
+    const { sections } = parseCfrXml(xml);
+    expect(sections[0]!.pendingAmendments).toBeUndefined();
+    expect(sections[0]!.bodyText).toBe('Body.');
+  });
+});
+
 describe('parseCfrXml character references', () => {
   function bodyOf(body: string): string {
     const xml = `<DIV8 TYPE="SECTION" N="9.1"><HEAD>§ 9.1 X.</HEAD><P>${body}</P></DIV8>`;
@@ -755,6 +830,8 @@ describe('parseCfrXml on malformed markup stays linear (#57)', () => {
     ['unclosed <P> blocks', (n: number) => '<P>'.repeat(n / 3), ''],
     ['<P openers with no >', (n: number) => '<P '.repeat(n / 3), ''],
     ['<img openers with no >', (n: number) => '<img'.repeat(n / 4), ''],
+    ['unclosed <XREF> blocks', (n: number) => '<XREF ID="1">'.repeat(n / 13), ''],
+    ['<XREF openers with no >', (n: number) => '<XREF '.repeat(n / 6), ''],
   ])(
     'scans a section body of %s in linear time',
     async (_label, build, body) => {

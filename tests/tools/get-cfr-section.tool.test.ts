@@ -21,6 +21,7 @@ const upToDateAsOf = vi.hoisted(() => vi.fn());
 const mirrorReady = vi.hoisted(() => vi.fn());
 const mirrorGetSection = vi.hoisted(() => vi.fn());
 const isLatestIssue = vi.hoisted(() => vi.fn());
+const listPendingPartRules = vi.hoisted(() => vi.fn());
 /** A mirror holding title 40 at its latest issue. */
 const mirrorScope = () =>
   Promise.resolve({ complete: false, titles: [40], issueDates: new Map([[40, '2025-06-01']]) });
@@ -41,6 +42,11 @@ vi.mock('@/services/ecfr-mirror/ecfr-mirror.js', () => ({
   mirrorReady,
   mirrorGetSection,
   mirrorScope,
+}));
+vi.mock('@/services/federal-register/federal-register-service.js', () => ({
+  getFederalRegisterService: () => ({
+    listPendingPartRules,
+  }),
 }));
 
 const { getCfrSectionTool } = await import(
@@ -71,6 +77,8 @@ describe('getCfrSectionTool', () => {
     hierarchyPath.mockResolvedValue({ path: 'Title 40 › Part 50' });
     upToDateAsOf.mockReset();
     upToDateAsOf.mockResolvedValue('2026-09-18');
+    listPendingPartRules.mockReset();
+    listPendingPartRules.mockResolvedValue({ rules: [], totalCount: 0, degraded: false });
   });
 
   it('reads a current section from the mirror (the headline goal, source: mirror)', async () => {
@@ -371,5 +379,87 @@ describe('getCfrSectionTool', () => {
     expect(partText).toContain('(whole part)');
     expect(partText).toContain('`Appendix A-1 to Part 50`');
     expect(partText).toContain('Reference Method');
+  });
+
+  it('populates pendingRules on current numeric-part reads and skips historical, chapter-appendix, and alphanumeric reads (#85)', async () => {
+    mirrorReady.mockResolvedValue(true);
+    mirrorGetSection.mockResolvedValue({
+      title: 40,
+      part: '721',
+      section: '721.10070',
+      heading: '§ 721.10070 Substance.',
+      date: '2026-12-02',
+      bodyText: 'Body.',
+      pendingAmendments: ['Link to an amendment published at 91 FR 72437, Nov. 10, 2026.'],
+    });
+    listPendingPartRules.mockResolvedValue({
+      rules: [
+        {
+          documentNumber: '2026-21051',
+          citation: '91 FR 65461',
+          effectiveOn: '2026-12-14',
+          title: 'Significant New Use Rules (26-1)',
+        },
+        {
+          documentNumber: '2026-22576',
+          citation: null,
+          effectiveOn: '2027-01-04',
+          title: 'Significant New Use Rules (25-3.5e)',
+        },
+      ],
+      totalCount: 2,
+      degraded: false,
+    });
+
+    const contract = await runToolContract(getCfrSectionTool, {
+      title: 40,
+      part: '721',
+      section: '721.10070',
+    });
+    const out = contract.structuredContent as Record<string, unknown>;
+    expect(out.pendingRules).toEqual([
+      {
+        documentNumber: '2026-21051',
+        citation: '91 FR 65461',
+        effectiveOn: '2026-12-14',
+        title: 'Significant New Use Rules (26-1)',
+      },
+      {
+        documentNumber: '2026-22576',
+        citation: null,
+        effectiveOn: '2027-01-04',
+        title: 'Significant New Use Rules (25-3.5e)',
+      },
+    ]);
+    expect(out.notice).toBe('Link to an amendment published at 91 FR 72437, Nov. 10, 2026.');
+    expect(out).not.toHaveProperty('pendingAmendments');
+    const rendered = (contract.content ?? [])
+      .map((b) => (b.type === 'text' ? b.text : ''))
+      .join('\n');
+    expect(rendered).toContain('2026-21051');
+    expect(rendered).toContain('91 FR 65461');
+    expect(rendered).toContain('2026-12-14');
+    expect(rendered).toContain('Significant New Use Rules (26-1)');
+    expect(rendered).toContain('2026-22576');
+    expect(rendered).toContain('part-level');
+
+    // Alphanumeric part skips FR lookup entirely.
+    listPendingPartRules.mockClear();
+    mirrorReady.mockResolvedValue(false);
+    latestIssueDate.mockResolvedValue('2026-12-02');
+    getSectionText.mockResolvedValue({
+      title: 14,
+      part: '1203a',
+      section: '1203a.100',
+      heading: '§ 1203a.100 Scope.',
+      date: '2026-12-02',
+      bodyText: 'Scope.',
+    });
+    const alpha = await getCfrSectionTool.handler(
+      getCfrSectionTool.input.parse({ title: 14, part: '1203a', section: '1203a.100' }),
+      handlerContext(getCfrSectionTool),
+    );
+    expect(listPendingPartRules).not.toHaveBeenCalled();
+    expect(alpha.pendingRules).toBeUndefined();
   });
 });

@@ -66,6 +66,10 @@ const { findCommentsTool } = await import('@/mcp-server/tools/definitions/find-c
 const { listOpenCommentsTool } = await import(
   '@/mcp-server/tools/definitions/list-open-comments.tool.js'
 );
+const { listPublicInspectionTool } = await import(
+  '@/mcp-server/tools/definitions/list-public-inspection.tool.js'
+);
+const { searchDocketsTool } = await import('@/mcp-server/tools/definitions/search-dockets.tool.js');
 const { cfrSectionResource } = await import(
   '@/mcp-server/resources/definitions/cfr-section.resource.js'
 );
@@ -171,6 +175,12 @@ describe('upstream_unavailable reaches the caller', () => {
       input: { title: 40, part: '50', section: '50.1' },
     },
     { name: 'regulations_list_open_comments', tool: listOpenCommentsTool, input: {} },
+    { name: 'regulations_list_public_inspection', tool: listPublicInspectionTool, input: {} },
+    {
+      name: 'regulations_search_dockets',
+      tool: searchDocketsTool,
+      input: { search_term: 'PFAS' },
+    },
     {
       name: 'regulations_get_docket',
       tool: getDocketTool,
@@ -349,6 +359,11 @@ describe('upstream_unavailable reaches the caller', () => {
 
   const keyedTools = [
     {
+      name: 'regulations_search_dockets',
+      tool: searchDocketsTool,
+      input: { search_term: 'PFAS' },
+    },
+    {
       name: 'regulations_get_docket',
       tool: getDocketTool,
       input: { docket_id: 'EPA-HQ-OAR-2025-0194' },
@@ -466,6 +481,12 @@ describe('a request budget reaches the caller', () => {
       input: { title: 40, part: '50', section: '50.1' },
     },
     { name: 'regulations_list_open_comments', tool: listOpenCommentsTool, input: {} },
+    { name: 'regulations_list_public_inspection', tool: listPublicInspectionTool, input: {} },
+    {
+      name: 'regulations_search_dockets',
+      tool: searchDocketsTool,
+      input: { search_term: 'PFAS' },
+    },
     {
       name: 'regulations_get_docket',
       tool: getDocketTool,
@@ -1235,6 +1256,11 @@ describe('a calendar-invalid date never reaches the Federal Register', () => {
 describe('auth_required reaches the caller', () => {
   const keyedCases = [
     {
+      name: 'regulations_search_dockets',
+      tool: searchDocketsTool,
+      input: { search_term: 'PFAS' },
+    },
+    {
       name: 'regulations_get_docket',
       tool: getDocketTool,
       input: { docket_id: 'EPA-HQ-OAR-2025-0194' },
@@ -1319,6 +1345,11 @@ describe('rate_limited reaches the caller', () => {
 
   const keyedCases = [
     {
+      name: 'regulations_search_dockets',
+      tool: searchDocketsTool,
+      input: { search_term: 'PFAS' },
+    },
+    {
       name: 'regulations_get_docket',
       tool: getDocketTool,
       input: { docket_id: 'EPA-HQ-OAR-2025-0194' },
@@ -1361,16 +1392,18 @@ describe('rate_limited reaches the caller', () => {
     expect(text).toMatch(/^Recovery: .+$/m);
   });
 
-  it('does not tell the caller the failure is unretryable', async () => {
-    // Both tools declare rate_limited retryable, and data.retryable is the
-    // client's own backoff hint — so the server's decision not to retry-storm
-    // the shared key has to live in the retry predicate, not on the wire.
+  it('tells the caller the failure is retryable without retrying upstream', async () => {
+    // Both tools declare rate_limited retryable: the framework forwards that
+    // entry's retryable flag onto the service throw for the client's backoff,
+    // while the server's decision not to retry-storm the shared key stays in
+    // the retry predicate.
     serveEverything(() => overLimit());
-    const { error } = surfaces(
+    const { error, text } = surfaces(
       await runToolContract(getDocketTool, { docket_id: 'EPA-HQ-OAR-2025-0194' }),
     );
 
-    expect(error.data?.retryable).toBeUndefined();
+    expect(error.data?.retryable).toBe(true);
+    expect(text).toContain('(reason rate_limited · retryable)');
     // Still not retried: one upstream call, no retry storm on a spent key.
     expect(http.calls).toHaveLength(1);
   });
@@ -1422,5 +1455,32 @@ describe('title_not_found reaches the caller', () => {
     expect(error.code).toBe(-32001);
     expect(error.data?.reason).toBe('title_not_found');
     expect(error.message).toContain('Part 9999');
+  });
+});
+
+describe('invalid_division_scope reaches the caller', () => {
+  it('rejects division filters in structure mode without title before any request', async () => {
+    const { error, text } = surfaces(
+      await runToolContract(browseCfrTool, { mode: 'structure', chapter: 'XVII' }),
+    );
+    expect(error.code).toBe(-32007);
+    expect(error.data?.reason).toBe('invalid_division_scope');
+    expect(text).toMatch(/^Recovery: .+$/m);
+    expect(http.calls).toHaveLength(0);
+  });
+
+  it('rejects division filters alongside part in structure mode before any request', async () => {
+    const { error, text } = surfaces(
+      await runToolContract(browseCfrTool, {
+        mode: 'structure',
+        title: 29,
+        chapter: 'XVII',
+        part: '1910',
+      }),
+    );
+    expect(error.code).toBe(-32007);
+    expect(error.data?.reason).toBe('invalid_division_scope');
+    expect(text).toMatch(/^Recovery: .+$/m);
+    expect(http.calls).toHaveLength(0);
   });
 });

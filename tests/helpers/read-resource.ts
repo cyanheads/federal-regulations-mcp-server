@@ -1,6 +1,7 @@
 /**
  * @fileoverview Test helper: read a resource through the framework's resource
- * handler factory and return the JSON-RPC error a client receives.
+ * handler factory (`createWorkerHandler` with `decodeResourceParams: true`,
+ * matching `src/index.ts`) and return the parsed JSON-RPC reply or its error.
  *
  * A resource definition's `handler(...)` called directly returns the throw
  * site's `McpError` as built, without the declared `recovery` the factory fills
@@ -25,18 +26,24 @@ export interface ResourceReadError {
   message: string;
 }
 
+/** The parsed JSON-RPC reply of a `resources/read` request. */
+export interface ResourceReadReply {
+  error?: ResourceReadError;
+  result?: { contents?: Array<{ mimeType?: string; text?: string; uri?: string }> };
+}
+
 /**
- * Read `uri` from a server holding only `definition`, and return the JSON-RPC
- * error it answers with. Throws when the read succeeds, since every caller is
- * asserting a failure.
+ * Read `uri` from a server holding only `definition` (with
+ * `decodeResourceParams: true`) and return the parsed JSON-RPC reply.
  */
-export async function readResourceError(
+export async function readResourceOverWire(
   definition: AnyResourceDefinition,
   uri: string,
-): Promise<ResourceReadError> {
+): Promise<ResourceReadReply> {
   const handler = createWorkerHandler({
     name: 'resource-read-test',
     title: 'resource-read-test',
+    decodeResourceParams: true,
     tools: [],
     resources: [definition],
     prompts: [],
@@ -75,7 +82,21 @@ export async function readResourceError(
         .split('\n')
         .find((line) => line.startsWith('data:'))
         ?.slice('data:'.length) ?? '');
-  const message = JSON.parse(json) as { error?: ResourceReadError };
-  if (!message.error) throw new Error(`Expected ${uri} to fail; it answered ${text}`);
-  return message.error;
+  return JSON.parse(json) as ResourceReadReply;
+}
+
+/**
+ * Read `uri` from a server holding only `definition`, and return the JSON-RPC
+ * error it answers with. Throws when the read succeeds, since every caller is
+ * asserting a failure.
+ */
+export async function readResourceError(
+  definition: AnyResourceDefinition,
+  uri: string,
+): Promise<ResourceReadError> {
+  const reply = await readResourceOverWire(definition, uri);
+  if (!reply.error) {
+    throw new Error(`Expected ${uri} to fail; it answered ${JSON.stringify(reply)}`);
+  }
+  return reply.error;
 }

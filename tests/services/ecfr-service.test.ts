@@ -27,7 +27,8 @@ vi.mock('@cyanheads/mcp-ts-core/utils', async (importOriginal) => {
   return { ...actual, fetchWithTimeout: fetchMock };
 });
 
-const { EcfrService, ECFR_VERSIONS_PAGE_ROWS } = await import('@/services/ecfr/ecfr-service.js');
+const { EcfrService, ECFR_VERSIONS_PAGE_ROWS, normalizeDivision, normalizeDivisionFilter } =
+  await import('@/services/ecfr/ecfr-service.js');
 const { REQUEST_BUDGET_MS, requestBudget } = await import('@/services/request-budget.js');
 
 /** A verbatim cut of a real versioner response, from `tests/fixtures/`. */
@@ -1798,5 +1799,428 @@ describe('EcfrService versions listing (#67)', () => {
       expect.objectContaining({ cfrCite: '40 CFR 141.43', subpart: null, removed: true }),
       expect.objectContaining({ cfrCite: '40 CFR 241 § 25', part: '241' }),
     ]);
+  });
+});
+
+describe('EcfrService division-filtered part listing (#79)', () => {
+  const TITLE_29_TREE = {
+    type: 'title',
+    identifier: '29',
+    children: [
+      {
+        type: 'subtitle',
+        identifier: 'A',
+        label: 'Subtitle A—Office of the Secretary of Labor',
+        children: [
+          {
+            type: 'part',
+            identifier: '0',
+            label: 'Part 0—Ethics and Conduct of Department of Labor Employees',
+            label_description: 'Ethics and Conduct of Department of Labor Employees',
+            reserved: false,
+            children: [{ type: 'section', identifier: '0.735-1', label: '§ 0.735-1 Purpose.' }],
+          },
+          {
+            type: 'part',
+            identifier: '9',
+            label: 'Part 9 [Reserved]',
+            label_description: 'Part 9 [Reserved]',
+            reserved: true,
+          },
+        ],
+      },
+      {
+        type: 'subtitle',
+        identifier: 'B',
+        label: 'Subtitle B—Regulations Relating to Labor',
+        children: [
+          {
+            type: 'chapter',
+            identifier: 'XVII',
+            label:
+              ' Chapter XVII—Occupational Safety and Health Administration, Department of Labor',
+            children: [
+              {
+                type: 'part',
+                identifier: '1900',
+                label: 'Part 1900 [Reserved]',
+                reserved: true,
+              },
+              {
+                type: 'part',
+                identifier: '1910',
+                label: 'Part 1910—Occupational Safety and Health Standards',
+                label_description: 'Occupational Safety and Health Standards',
+                reserved: false,
+                children: [{ type: 'section', identifier: '1910.1', label: '§ 1910.1 Purpose.' }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const TITLE_45_TREE = {
+    type: 'title',
+    identifier: '45',
+    children: [
+      {
+        type: 'subtitle',
+        identifier: 'A',
+        label: ' Subtitle A—Department of Health and Human Services',
+        children: [
+          {
+            type: 'subchapter',
+            identifier: 'A',
+            label: 'Subchapter A—General Administration',
+            children: [{ type: 'part', identifier: '1', label: "Part 1—HHS's Guidance Documents" }],
+          },
+          {
+            type: 'subchapter',
+            identifier: 'B',
+            label: 'Subchapter B—Requirements Relating to Health Care Access',
+            children: [{ type: 'part', identifier: '144', label: 'Part 144—Requirements' }],
+          },
+        ],
+      },
+      {
+        type: 'subtitle',
+        identifier: 'B',
+        label: 'Subtitle B—Regulations Relating to Public Welfare',
+        children: [
+          {
+            type: 'chapter',
+            identifier: 'V',
+            label: ' Chapter V—Foreign Claims Settlement Commission',
+            children: [
+              {
+                type: 'subchapter',
+                identifier: 'A',
+                label: 'Subchapter A—Rules of Practice',
+                children: [{ type: 'part', identifier: '500', label: 'Part 500—Appearance' }],
+              },
+            ],
+          },
+          {
+            type: 'chapter',
+            identifier: 'XIII',
+            label: ' Chapter XIII—Administration for Children and Families',
+            children: [
+              {
+                type: 'subchapter',
+                identifier: 'A',
+                label: 'Subchapter A—General Provisions [Reserved]',
+                reserved: true,
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const TITLE_1_AND_2_AND_48 = {
+    1: {
+      type: 'title',
+      identifier: '1',
+      children: [
+        {
+          type: 'chapter',
+          identifier: 'I',
+          label: ' Chapter I—Administrative Committee',
+          children: [{ type: 'part', identifier: '1', label: 'Part 1—Definitions' }],
+        },
+        {
+          type: 'chapter',
+          identifier: '0',
+          label: 'Chapter V [Reserved]',
+          reserved: true,
+          children: [],
+        },
+        {
+          type: 'chapter',
+          identifier: 'VI',
+          label: ' Chapter VI—National Capital Planning Commission',
+          children: [{ type: 'part', identifier: '601', label: 'Part 601—Implementation' }],
+        },
+      ],
+    },
+    2: {
+      type: 'title',
+      identifier: '2',
+      children: [
+        {
+          type: 'subtitle',
+          identifier: 'A',
+          label:
+            'Subtitle A—Office of Management and Budget Guidance for Federal Financial Assistance',
+          children: [
+            {
+              type: 'chapter',
+              identifier: 'I',
+              label: ' Chapter I—Office of Management and Budget Governmentwide Guidance',
+              children: [
+                {
+                  type: 'subchapter',
+                  identifier: 'A',
+                  label:
+                    'Subchapter A—General Matters and Definitions\n<SOURCE>\n<HED>Source:</HED><p class="inline-paragraph">85 FR 51160, Aug. 19, 2020, unless otherwise noted.</p></SOURCE>',
+                  children: [
+                    { type: 'part', identifier: '25', label: 'Part 25—Universal Identifier' },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    48: {
+      type: 'title',
+      identifier: '48',
+      children: [
+        {
+          type: 'chapter',
+          identifier: '1',
+          label: ' Chapter 1—Federal Acquisition Regulation',
+          children: [
+            {
+              type: 'subchapter',
+              identifier: 'A',
+              label: 'Subchapter A—General',
+              children: [
+                {
+                  type: 'part',
+                  identifier: '1',
+                  label: 'Part 1—Federal Acquisition Regulations System',
+                },
+                { type: 'part', identifier: '2', label: 'Part 2—Definitions' },
+              ],
+            },
+          ],
+        },
+        {
+          type: 'chapter',
+          identifier: '2',
+          label: ' Chapter 2—Defense Acquisition Regulations System',
+          children: [
+            {
+              type: 'part',
+              identifier: '201',
+              label: 'Part 201—Federal Acquisition Regulations System',
+            },
+            {
+              type: 'appendix',
+              identifier: 'Appendix A to Chapter 2',
+              label: 'Appendix A to Chapter 2—Armed Services Board of Contract Appeals',
+            },
+          ],
+        },
+        {
+          type: 'chapter',
+          identifier: '51',
+          label: 'Chapter 51—Department of the Army Acquisition Regulations [Reserved]',
+          reserved: true,
+          children: [],
+        },
+      ],
+    },
+  } as const;
+
+  let service: InstanceType<typeof EcfrService>;
+  beforeEach(() => {
+    fetchMock.mockReset().mockRejectedValue(new Error('unmocked fetch'));
+    service = new EcfrService({} as AppConfig, {} as StorageService);
+  });
+
+  it.each([
+    ['subtitle', 'Subtitle A', 'A'],
+    ['subtitle', '  subt. B  ', 'B'],
+    ['subtitle', 'Subt A', 'A'],
+    ['chapter', 'Chapter XVII', 'XVII'],
+    ['chapter', 'ch. xvii', 'xvii'],
+    ['chapter', 'Ch 1', '1'],
+    ['subchapter', 'Subchapter D', 'D'],
+    ['subchapter', 'Subch. A', 'A'],
+    ['subchapter', 'Subchapters S-T', 'S-T'],
+    ['chapter', '   ', undefined],
+    ['subtitle', '', undefined],
+    ['subchapter', undefined, undefined],
+  ] as const)('normalizes %s %j → %j', (kind, raw, expected) => {
+    expect(normalizeDivision(kind, raw)).toBe(expected);
+  });
+
+  it('returns undefined from normalizeDivisionFilter when all fields are blank or omitted', () => {
+    expect(
+      normalizeDivisionFilter({ subtitle: '', chapter: '   ', subchapter: undefined }),
+    ).toBeUndefined();
+    expect(normalizeDivisionFilter({ chapter: 'Chapter XVII', subchapter: '  ' })).toEqual({
+      chapter: 'XVII',
+    });
+  });
+
+  it('lists direct parts under a subtitle (including Part 0 and reserved parts) and parts under a chapter', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(TITLE_29_TREE));
+    const ctx = createMockContext();
+
+    const subA = await service.browseDivisionParts(
+      29,
+      { subtitle: 'Subtitle A' },
+      '2026-11-23',
+      ctx,
+    );
+    expect(subA.matched).toBe(true);
+    expect(subA.nodes).toEqual([
+      {
+        type: 'part',
+        identifier: '0',
+        label: 'Part 0—Ethics and Conduct of Department of Labor Employees',
+        description: 'Ethics and Conduct of Department of Labor Employees',
+        reserved: false,
+        cfrCite: '29 CFR 0',
+        appendix: null,
+        subtitle: 'Subtitle A—Office of the Secretary of Labor',
+        chapter: null,
+        subchapter: null,
+        subpart: null,
+        subjectGroup: null,
+      },
+      {
+        type: 'part',
+        identifier: '9',
+        label: 'Part 9 [Reserved]',
+        description: 'Part 9 [Reserved]',
+        reserved: true,
+        cfrCite: '29 CFR 9',
+        appendix: null,
+        subtitle: 'Subtitle A—Office of the Secretary of Labor',
+        chapter: null,
+        subchapter: null,
+        subpart: null,
+        subjectGroup: null,
+      },
+    ]);
+
+    const ch17 = await service.browseDivisionParts(29, { chapter: 'ch. xvii' }, '2026-11-23', ctx);
+    expect(ch17.matched).toBe(true);
+    expect(
+      ch17.nodes.map((n) => [
+        n.identifier,
+        n.cfrCite,
+        n.reserved,
+        n.subtitle,
+        n.chapter,
+        n.subchapter,
+      ]),
+    ).toEqual([
+      [
+        '1900',
+        '29 CFR 1900',
+        true,
+        'Subtitle B—Regulations Relating to Labor',
+        'Chapter XVII—Occupational Safety and Health Administration, Department of Labor',
+        null,
+      ],
+      [
+        '1910',
+        '29 CFR 1910',
+        false,
+        'Subtitle B—Regulations Relating to Labor',
+        'Chapter XVII—Occupational Safety and Health Administration, Department of Labor',
+        null,
+      ],
+    ]);
+    // Both queries reused the cached structure document.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles chapterless subchapters and subtitle disambiguation (Title 45 shape)', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(TITLE_45_TREE));
+    const ctx = createMockContext();
+
+    const allSubA = await service.browseDivisionParts(45, { subchapter: 'A' }, '2026-11-30', ctx);
+    expect(allSubA.matched).toBe(true);
+    expect(allSubA.nodes.map((n) => [n.identifier, n.subtitle, n.chapter, n.subchapter])).toEqual([
+      [
+        '1',
+        'Subtitle A—Department of Health and Human Services',
+        null,
+        'Subchapter A—General Administration',
+      ],
+      [
+        '500',
+        'Subtitle B—Regulations Relating to Public Welfare',
+        'Chapter V—Foreign Claims Settlement Commission',
+        'Subchapter A—Rules of Practice',
+      ],
+    ]);
+
+    const narrow = await service.browseDivisionParts(
+      45,
+      { subtitle: 'A', subchapter: 'Subchapter A' },
+      '2026-11-30',
+      ctx,
+    );
+    expect(narrow.matched).toBe(true);
+    expect(narrow.nodes.map((n) => n.identifier)).toEqual(['1']);
+
+    const reservedSub = await service.browseDivisionParts(
+      45,
+      { subtitle: 'B', chapter: 'XIII', subchapter: 'A' },
+      '2026-11-30',
+      ctx,
+    );
+    expect(reservedSub.matched).toBe(true);
+    expect(reservedSub.nodes).toEqual([]);
+  });
+
+  it('skips reserved placeholder division ID "0", strips XML in subchapter labels, and skips chapter-level appendices', async () => {
+    const ctx = createMockContext();
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(TITLE_1_AND_2_AND_48[1]));
+    const t1 = await service.browseDivisionParts(1, { chapter: 'V' }, '2026-08-10', ctx);
+    expect(t1.matched).toBe(false);
+    expect(t1.nodes).toEqual([]);
+    expect(t1.availableDivisions.chapters).toEqual(['I', 'VI']);
+    // Placeholder "0" does not match either.
+    const t1Zero = await service.browseDivisionParts(1, { chapter: '0' }, '2026-08-10', ctx);
+    expect(t1Zero.matched).toBe(false);
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(TITLE_1_AND_2_AND_48[2]));
+    const t2 = await service.browseDivisionParts(2, { subchapter: 'A' }, '2026-11-19', ctx);
+    expect(t2.nodes).toHaveLength(1);
+    expect(t2.nodes[0]?.subchapter).not.toMatch(/<[A-Za-z/]/);
+    expect(t2.nodes[0]?.subchapter).toContain('Subchapter A—General Matters and Definitions');
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(TITLE_1_AND_2_AND_48[48]));
+    const t48Ch1 = await service.browseDivisionParts(48, { chapter: '1' }, '2026-11-19', ctx);
+    expect(t48Ch1.nodes.map((n) => n.identifier)).toEqual(['1', '2']);
+    const t48Ch2 = await service.browseDivisionParts(48, { chapter: '2' }, '2026-11-19', ctx);
+    expect(t48Ch2.nodes.map((n) => n.identifier)).toEqual(['201']);
+    const t48Ch51 = await service.browseDivisionParts(48, { chapter: '51' }, '2026-11-19', ctx);
+    expect(t48Ch51).toMatchObject({ matched: true, nodes: [] });
+  });
+
+  it('keeps subtitle, chapter, and subchapter null on top-level divisions, titles, and part leaves', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(TITLE_29_TREE));
+    const ctx = createMockContext();
+    const top = await service.browseStructure(29, undefined, '2026-11-23', ctx);
+    expect(
+      top.every((n) => n.subtitle === null && n.chapter === null && n.subchapter === null),
+    ).toBe(true);
+    const leaves = await service.browseStructure(29, '1910', '2026-11-23', ctx);
+    expect(
+      leaves.every((n) => n.subtitle === null && n.chapter === null && n.subchapter === null),
+    ).toBe(true);
+    // All three calls (top, leaves) used one fetch.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ meta: { date: '2026-11-23' }, titles: [{ number: 29, name: 'Labor' }] }),
+    );
+    const titles = await service.listTitleNodes(ctx);
+    expect(titles[0]).toMatchObject({ subtitle: null, chapter: null, subchapter: null });
   });
 });

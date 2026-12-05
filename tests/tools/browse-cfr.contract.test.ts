@@ -214,8 +214,34 @@ describe('characterization: structure mode', () => {
     const nodes = structured(result).nodes ?? [];
 
     expect(nodes.map((n) => n.type)).toEqual(['chapter']);
-    expect(nodes[0]).toMatchObject({ identifier: 'I', cfrCite: null, appendix: null });
+    expect(nodes[0]).toMatchObject({
+      identifier: 'I',
+      cfrCite: null,
+      appendix: null,
+      subtitle: null,
+      chapter: null,
+      subchapter: null,
+    });
     expect(structured(result).date).toBe('2026-09-17');
+  });
+
+  it('lists titles when neither title nor part is given', async () => {
+    const result = await runToolContract(browseCfrTool, { mode: 'structure' });
+    const nodes = structured(result).nodes ?? [];
+
+    expect(nodes.map((n) => n.identifier)).toEqual(['7', '14', '40', '42']);
+    expect(nodes[0]).toMatchObject({
+      type: 'title',
+      identifier: '7',
+      label: 'Title 7—Title 7',
+      cfrCite: null,
+      appendix: null,
+      subtitle: null,
+      chapter: null,
+      subchapter: null,
+      subpart: null,
+      subjectGroup: null,
+    });
   });
 });
 
@@ -1387,5 +1413,532 @@ describe('versions mode lists the dates a part or section changed (#67)', () => 
     expect(structure.versions).toBeUndefined();
     expect(structure.latestAmendmentDate).toBeUndefined();
     expect(versionRequests()).toHaveLength(0);
+  });
+});
+
+describe('structure mode division-filtered part listings (#79)', () => {
+  const DIVISION_TITLES = {
+    meta: { date: '2026-12-05' },
+    titles: [1, 2, 29, 40, 45, 48].map((number) => ({
+      number,
+      name: `Title ${number}`,
+      latest_issue_date: '2026-12-02',
+      up_to_date_as_of: '2026-12-05',
+      reserved: false,
+    })),
+  };
+
+  /** Modeled on live eCFR shapes: Titles 1, 2, 29, 40, 45, and 48. */
+  const DIVISION_TREES: Record<string, object> = {
+    '1': {
+      type: 'title',
+      identifier: '1',
+      children: [
+        {
+          type: 'chapter',
+          identifier: 'I',
+          label: ' Chapter I—Administrative Committee of the Federal Register',
+          children: [
+            {
+              type: 'subchapter',
+              identifier: 'A',
+              label: 'Subchapter A—General',
+              children: [{ type: 'part', identifier: '1', label: 'Part 1—Definitions' }],
+            },
+          ],
+        },
+        {
+          type: 'chapter',
+          identifier: '0',
+          label: 'Chapter V [Reserved]',
+          reserved: true,
+          children: [],
+        },
+        {
+          type: 'chapter',
+          identifier: 'VI',
+          label: ' Chapter VI—National Capital Planning Commission',
+          children: [{ type: 'part', identifier: '601', label: 'Part 601—Implementation' }],
+        },
+      ],
+    },
+    '2': {
+      type: 'title',
+      identifier: '2',
+      children: [
+        {
+          type: 'subtitle',
+          identifier: 'A',
+          label: 'Subtitle A—OMB Guidance',
+          children: [
+            {
+              type: 'chapter',
+              identifier: 'I',
+              label: ' Chapter I—OMB Governmentwide Guidance',
+              children: [
+                {
+                  type: 'subchapter',
+                  identifier: 'A',
+                  label:
+                    'Subchapter A—General Matters and Definitions\n<SOURCE>\n<HED>Source:</HED><p class="inline-paragraph">85 FR 51160, Aug. 19, 2020.</p></SOURCE>',
+                  children: [
+                    { type: 'part', identifier: '25', label: 'Part 25—Universal Identifier' },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    '29': {
+      type: 'title',
+      identifier: '29',
+      children: [
+        {
+          type: 'subtitle',
+          identifier: 'A',
+          label: 'Subtitle A—Office of the Secretary of Labor',
+          children: [
+            {
+              type: 'part',
+              identifier: '0',
+              label: 'Part 0—Ethics and Conduct',
+              label_description: 'Ethics and Conduct',
+              reserved: false,
+            },
+            {
+              type: 'part',
+              identifier: '1',
+              label: 'Part 1—Procedures for Predetermination of Wage Rates',
+              label_description: 'Procedures for Predetermination of Wage Rates',
+              reserved: false,
+            },
+            {
+              type: 'part',
+              identifier: '9',
+              label: 'Part 9 [Reserved]',
+              label_description: 'Part 9 [Reserved]',
+              reserved: true,
+            },
+          ],
+        },
+        {
+          type: 'subtitle',
+          identifier: 'B',
+          label: 'Subtitle B—Regulations Relating to Labor',
+          children: [
+            {
+              type: 'chapter',
+              identifier: 'XVII',
+              label:
+                ' Chapter XVII—Occupational Safety and Health Administration, Department of Labor',
+              children: [
+                {
+                  type: 'part',
+                  identifier: '1900',
+                  label: 'Part 1900 [Reserved]',
+                  label_description: 'Part 1900 [Reserved]',
+                  reserved: true,
+                },
+                {
+                  type: 'part',
+                  identifier: '1910',
+                  label: 'Part 1910—Occupational Safety and Health Standards',
+                  label_description: 'Occupational Safety and Health Standards',
+                  reserved: false,
+                },
+                {
+                  type: 'part',
+                  identifier: '1926',
+                  label: 'Part 1926—Safety and Health Regulations for Construction',
+                  label_description: 'Safety and Health Regulations for Construction',
+                  reserved: false,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    '40': {
+      type: 'title',
+      identifier: '40',
+      children: [
+        {
+          type: 'chapter',
+          identifier: 'I',
+          label: ' Chapter I—Environmental Protection Agency',
+          children: [
+            {
+              type: 'subchapter',
+              identifier: 'C',
+              label: 'Subchapter C—Air Programs',
+              children: [
+                { type: 'part', identifier: '50', label: 'Part 50—Ambient Air Quality Standards' },
+              ],
+            },
+            {
+              type: 'subchapter',
+              identifier: 'D',
+              label: 'Subchapter D—Water Programs',
+              children: [
+                {
+                  type: 'part',
+                  identifier: '100-103',
+                  label: 'Parts 100-103 [Reserved]',
+                  reserved: true,
+                },
+                {
+                  type: 'part',
+                  identifier: '141',
+                  label: 'Part 141—National Primary Drinking Water Regulations',
+                  label_description: 'National Primary Drinking Water Regulations',
+                },
+              ],
+            },
+            {
+              type: 'subchapter',
+              identifier: 'P',
+              label: 'Subchapter P [Reserved]',
+              reserved: true,
+              children: [],
+            },
+          ],
+        },
+      ],
+    },
+    '45': {
+      type: 'title',
+      identifier: '45',
+      children: [
+        {
+          type: 'subtitle',
+          identifier: 'A',
+          label: ' Subtitle A—Department of Health and Human Services',
+          children: [
+            {
+              type: 'subchapter',
+              identifier: 'A',
+              label: 'Subchapter A—General Administration',
+              children: [{ type: 'part', identifier: '1', label: 'Part 1—Guidance Documents' }],
+            },
+          ],
+        },
+        {
+          type: 'subtitle',
+          identifier: 'B',
+          label: 'Subtitle B—Regulations Relating to Public Welfare',
+          children: [
+            {
+              type: 'chapter',
+              identifier: 'V',
+              label: ' Chapter V—Foreign Claims Settlement Commission',
+              children: [
+                {
+                  type: 'subchapter',
+                  identifier: 'A',
+                  label: 'Subchapter A—Rules of Practice',
+                  children: [{ type: 'part', identifier: '500', label: 'Part 500—Appearance' }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    '48': {
+      type: 'title',
+      identifier: '48',
+      children: [
+        {
+          type: 'chapter',
+          identifier: '1',
+          label: ' Chapter 1—Federal Acquisition Regulation',
+          children: [
+            {
+              type: 'subchapter',
+              identifier: 'A',
+              label: 'Subchapter A—General',
+              children: Array.from({ length: 30 }, (_, i) => ({
+                type: 'part',
+                identifier: String(i + 1),
+                label: `Part ${i + 1}—FAR Part ${i + 1}`,
+                label_description: `FAR Part ${i + 1}`,
+              })),
+            },
+            {
+              type: 'subchapter',
+              identifier: 'B',
+              label: 'Subchapter B—Acquisition Planning',
+              children: Array.from({ length: 23 }, (_, i) => ({
+                type: 'part',
+                identifier: String(i + 31),
+                label: `Part ${i + 31}—FAR Part ${i + 31}`,
+                label_description: `FAR Part ${i + 31}`,
+              })),
+            },
+          ],
+        },
+        {
+          type: 'chapter',
+          identifier: '2',
+          label: ' Chapter 2—Defense Acquisition Regulations System',
+          children: [
+            { type: 'part', identifier: '201', label: 'Part 201—FAR System' },
+            {
+              type: 'appendix',
+              identifier: 'Appendix A to Chapter 2',
+              label: 'Appendix A to Chapter 2—ASBCA',
+            },
+          ],
+        },
+        {
+          type: 'chapter',
+          identifier: '51',
+          label: 'Chapter 51—Army Acquisition Regulations [Reserved]',
+          reserved: true,
+          children: [],
+        },
+      ],
+    },
+  };
+
+  function serveDivisionTrees(): void {
+    http.reset();
+    http.route(
+      { match: /versioner\/v1\/titles\.json/, respond: () => Response.json(DIVISION_TITLES) },
+      {
+        match: /versioner\/v1\/structure\//,
+        respond: (request) => {
+          const title = new URL(request.url).pathname.match(/title-(\d+)\.json$/)?.[1];
+          const doc = DIVISION_TREES[title ?? ''];
+          return doc
+            ? Response.json(doc)
+            : new Response('{"error":"No matching content found."}', { status: 404 });
+        },
+      },
+    );
+  }
+
+  const structureCallCount = () =>
+    http.calls.filter((c) => new URL(c.request.url).pathname.includes('/structure/')).length;
+
+  beforeEach(() => {
+    serveDivisionTrees();
+  });
+
+  it.each(['XVII', 'Chapter XVII', 'xvii', '  ch. xvii '])(
+    'lists Title 29 OSHA parts for chapter %j on both surfaces',
+    async (chapter) => {
+      const result = await runToolContract(browseCfrTool, {
+        mode: 'structure',
+        title: 29,
+        chapter,
+      });
+      const out = structured(result);
+      const rendered = text(result);
+
+      expect(out.totalCount).toBe(3);
+      expect(out.nodes?.map((n) => [n.identifier, n.cfrCite, n.reserved])).toEqual([
+        ['1900', '29 CFR 1900', true],
+        ['1910', '29 CFR 1910', false],
+        ['1926', '29 CFR 1926', false],
+      ]);
+      expect(out.nodes?.[1]).toMatchObject({
+        type: 'part',
+        subtitle: 'Subtitle B—Regulations Relating to Labor',
+        chapter: 'Chapter XVII—Occupational Safety and Health Administration, Department of Labor',
+        subchapter: null,
+        subpart: null,
+        subjectGroup: null,
+      });
+      expect(rendered).toContain(
+        '_Subtitle B—Regulations Relating to Labor › Chapter XVII—Occupational Safety and Health Administration, Department of Labor_',
+      );
+      expect(rendered).toContain('_(reserved)_');
+      expect(rendered).toContain('`29 CFR 1910` → regulations_get_cfr_section');
+    },
+  );
+
+  it('lists direct parts under Title 29 Subtitle A with null chapter/subchapter', async () => {
+    const result = await runToolContract(browseCfrTool, {
+      mode: 'structure',
+      title: 29,
+      subtitle: 'Subtitle A',
+    });
+    const out = structured(result);
+
+    expect(out.nodes?.map((n) => [n.identifier, n.reserved])).toEqual([
+      ['0', false],
+      ['1', false],
+      ['9', true],
+    ]);
+    expect(
+      out.nodes?.every(
+        (n) =>
+          n.subtitle === 'Subtitle A—Office of the Secretary of Labor' &&
+          n.chapter === null &&
+          n.subchapter === null,
+      ),
+    ).toBe(true);
+    expect(text(result)).toContain('_Subtitle A—Office of the Secretary of Labor_');
+  });
+
+  it('lists Title 40 Chapter I Subchapter D parts with subtitle null', async () => {
+    const result = await runToolContract(browseCfrTool, {
+      mode: 'structure',
+      title: 40,
+      chapter: 'I',
+      subchapter: 'Subchapter D',
+    });
+    const out = structured(result);
+
+    expect(out.nodes?.map((n) => n.identifier)).toEqual(['100-103', '141']);
+    expect(out.nodes?.[1]).toMatchObject({
+      cfrCite: '40 CFR 141',
+      subtitle: null,
+      chapter: 'Chapter I—Environmental Protection Agency',
+      subchapter: 'Subchapter D—Water Programs',
+    });
+    expect(text(result)).toContain(
+      '_Chapter I—Environmental Protection Agency › Subchapter D—Water Programs_',
+    );
+  });
+
+  it('disambiguates Title 45 Subchapter A across subtitles vs within Subtitle A', async () => {
+    const all = structured(
+      await runToolContract(browseCfrTool, { mode: 'structure', title: 45, subchapter: 'A' }),
+    );
+    expect(all.nodes?.map((n) => [n.identifier, n.subtitle, n.chapter, n.subchapter])).toEqual([
+      [
+        '1',
+        'Subtitle A—Department of Health and Human Services',
+        null,
+        'Subchapter A—General Administration',
+      ],
+      [
+        '500',
+        'Subtitle B—Regulations Relating to Public Welfare',
+        'Chapter V—Foreign Claims Settlement Commission',
+        'Subchapter A—Rules of Practice',
+      ],
+    ]);
+
+    const narrow = structured(
+      await runToolContract(browseCfrTool, {
+        mode: 'structure',
+        title: 45,
+        subtitle: 'A',
+        subchapter: 'A',
+      }),
+    );
+    expect(narrow.nodes?.map((n) => n.identifier)).toEqual(['1']);
+    // Both queries reused the cached Title 45 structure document.
+    expect(structureCallCount()).toBe(1);
+  });
+
+  it('pages Title 48 Arabic chapter 1 from one cached fetch, including past-end notice', async () => {
+    const pages = await walkStructure({ title: 48, chapter: '1' }, 20);
+    const nodes = pages.flatMap((p) => p.nodes ?? []);
+
+    expect(pages.map((p) => p.page)).toEqual([1, 2, 3]);
+    expect(pages.map((p) => p.nodes?.length)).toEqual([20, 20, 13]);
+    expect(pages.every((p) => p.totalCount === 53)).toBe(true);
+    expect(pages[0]?.truncated).toBe(true);
+    expect(pages[0]?.notice).toContain('page 2');
+    expect(pages[2]?.truncated).toBeUndefined();
+    expect(nodes.map((n) => n.identifier)).toEqual(
+      Array.from({ length: 53 }, (_, i) => String(i + 1)),
+    );
+
+    const pastEnd = await runToolContract(browseCfrTool, {
+      mode: 'structure',
+      title: 48,
+      chapter: '1',
+      page: 4,
+      per_page: 20,
+    });
+    expect(structured(pastEnd).nodes).toEqual([]);
+    expect(structured(pastEnd).notice).toContain('end on page 3');
+    expect(text(pastEnd)).toContain('end on page 3');
+    // All four calls read Title 48 structure once.
+    expect(structureCallCount()).toBe(1);
+  });
+
+  it('reports unmatched filters with available divisions (skipping placeholder "0") and matched empty/reserved divisions', async () => {
+    const unmatched = await runToolContract(browseCfrTool, {
+      mode: 'structure',
+      title: 1,
+      chapter: 'V',
+    });
+    const unmatchedOut = structured(unmatched);
+    expect(unmatchedOut.nodes).toEqual([]);
+    expect(unmatchedOut.totalCount).toBe(0);
+    expect(unmatchedOut.notice).toContain('chapters: I, VI');
+    expect(unmatchedOut.notice).not.toMatch(/\b0\b/);
+    expect(text(unmatched)).toContain('chapters: I, VI');
+
+    const noSubtitles = await runToolContract(browseCfrTool, {
+      mode: 'structure',
+      title: 40,
+      subtitle: 'A',
+    });
+    expect(structured(noSubtitles).nodes).toEqual([]);
+    expect(structured(noSubtitles).notice).toContain('Title 40 has no subtitles.');
+    expect(structured(noSubtitles).notice).toContain('chapters: I');
+
+    const reserved = await runToolContract(browseCfrTool, {
+      mode: 'structure',
+      title: 48,
+      chapter: '51',
+    });
+    expect(structured(reserved).nodes).toEqual([]);
+    expect(structured(reserved).totalCount).toBe(0);
+    expect(structured(reserved).notice).toMatch(/lists no parts.*reserved/);
+    expect(text(reserved)).toMatch(/lists no parts.*reserved/);
+  });
+
+  it('strips <SOURCE> XML in Title 2 subchapter labels and skips Title 48 chapter-level appendices', async () => {
+    const t2 = await runToolContract(browseCfrTool, {
+      mode: 'structure',
+      title: 2,
+      subchapter: 'A',
+    });
+    expect(structured(t2).nodes?.[0]?.subchapter).not.toMatch(/<[A-Za-z/]/);
+    expect(text(t2)).not.toContain('<SOURCE>');
+
+    const t48Ch2 = structured(
+      await runToolContract(browseCfrTool, { mode: 'structure', title: 48, chapter: '2' }),
+    );
+    expect(t48Ch2.nodes?.map((n) => n.identifier)).toEqual(['201']);
+  });
+
+  it('leaves bare title structure unchanged and rejects invalid division scopes on both surfaces before any request', async () => {
+    const top40 = structured(
+      await runToolContract(browseCfrTool, { mode: 'structure', title: 40 }),
+    );
+    expect(top40.nodes).toEqual([
+      expect.objectContaining({
+        type: 'chapter',
+        identifier: 'I',
+        subtitle: null,
+        chapter: null,
+        subchapter: null,
+      }),
+    ]);
+
+    const callsBefore = http.calls.length;
+    for (const bad of [
+      { mode: 'structure' as const, chapter: 'XVII' },
+      { mode: 'structure' as const, title: 29, chapter: 'XVII', part: '1910' },
+    ]) {
+      const res = await runToolContract(browseCfrTool, bad);
+      const err = failure(res);
+      expect(err.code).toBe(-32007);
+      expect(err.data?.reason).toBe('invalid_division_scope');
+      expect(text(res)).toMatch(/^Recovery: .+$/m);
+    }
+    expect(http.calls).toHaveLength(callsBefore);
   });
 });

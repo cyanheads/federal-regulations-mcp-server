@@ -9,9 +9,10 @@ import type { ListExtra } from '@cyanheads/mcp-ts-core/resources';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FrDocumentDetail } from '@/services/federal-register/types.js';
 import { handlerContext } from '../helpers/handler-context.js';
-import { readResourceError } from '../helpers/read-resource.js';
+import { readResourceError, readResourceOverWire } from '../helpers/read-resource.js';
 
 const getDocument = vi.hoisted(() => vi.fn());
+const listPendingPartRules = vi.hoisted(() => vi.fn());
 const getSectionText = vi.hoisted(() => vi.fn());
 const hierarchyPath = vi.hoisted(() => vi.fn());
 const latestIssueDate = vi.hoisted(() => vi.fn());
@@ -23,7 +24,7 @@ const mirrorScope = () =>
   Promise.resolve({ complete: false, titles: [40], issueDates: new Map([[40, '2025-06-01']]) });
 
 vi.mock('@/services/federal-register/federal-register-service.js', () => ({
-  getFederalRegisterService: () => ({ getDocument }),
+  getFederalRegisterService: () => ({ getDocument, listPendingPartRules }),
 }));
 vi.mock('@/services/ecfr/ecfr-service.js', () => ({
   getEcfrService: () => ({ getSectionText, hierarchyPath, isLatestIssue, latestIssueDate }),
@@ -129,6 +130,59 @@ describe('documentResource', () => {
       },
     ]);
   });
+
+  it.each([
+    ['FR Doc. 2024-07773', '2024-07773'],
+    ['FR Doc 2024-07773', '2024-07773'],
+    ['FR Doc.2024-07773', '2024-07773'],
+    ['FR Doc No: 2025-02345', '2025-02345'],
+    ['FR Doc. No. 2024-07773', '2024-07773'],
+    ['fr doc. e9-25990', 'E9-25990'],
+  ])('strips printed FR Doc. prefix on %j -> %s', async (raw, canonical) => {
+    getDocument.mockResolvedValue({ ...detail, documentNumber: canonical });
+    const ctx = handlerContext(documentResource);
+    const params = documentResource.params!.parse({ documentNumber: raw });
+    await documentResource.handler(params, ctx);
+    expect(getDocument).toHaveBeenCalledWith(canonical, undefined, ctx);
+  });
+
+  it.each(['FR Doc.', 'FR Doc. No.', 'FR Doc. not-a-number', 'FR Doc. 2024-07773 Filed 4-10-24'])(
+    'rejects malformed prefixed %j',
+    (documentNumber) => {
+      expect(documentResource.params!.safeParse({ documentNumber }).success).toBe(false);
+    },
+  );
+
+  it('resolves percent-encoded FR Doc. URIs over resources/read with decodeResourceParams', async () => {
+    getDocument.mockResolvedValueOnce({ ...detail, documentNumber: '2024-07773' });
+    const first = await readResourceOverWire(
+      documentResource,
+      'regulations://document/FR%20Doc.%202024-07773',
+    );
+    expect(first.error).toBeUndefined();
+    expect(JSON.parse(first.result?.contents?.[0]?.text ?? '{}')).toMatchObject({
+      documentNumber: '2024-07773',
+    });
+    expect(getDocument).toHaveBeenLastCalledWith('2024-07773', undefined, expect.anything());
+
+    getDocument.mockResolvedValueOnce({ ...detail, documentNumber: 'E9-25990' });
+    const second = await readResourceOverWire(
+      documentResource,
+      'regulations://document/FR%20Doc.%20e9-25990',
+    );
+    expect(second.error).toBeUndefined();
+    expect(JSON.parse(second.result?.contents?.[0]?.text ?? '{}')).toMatchObject({
+      documentNumber: 'E9-25990',
+    });
+    expect(getDocument).toHaveBeenLastCalledWith('E9-25990', undefined, expect.anything());
+
+    const trailing = await readResourceOverWire(
+      documentResource,
+      'regulations://document/FR%20Doc.%202024-07773%20Filed%204-10-24',
+    );
+    expect(trailing.error).toBeDefined();
+    expect(getDocument).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('cfrSectionResource', () => {
@@ -140,6 +194,8 @@ describe('cfrSectionResource', () => {
     mirrorGetSection.mockReset();
     isLatestIssue.mockReset().mockResolvedValue(true);
     hierarchyPath.mockResolvedValue({ path: 'Title 40 › Part 50' });
+    listPendingPartRules.mockReset();
+    listPendingPartRules.mockResolvedValue({ rules: [], totalCount: 0, degraded: false });
   });
 
   it('lists an example resource', async () => {
@@ -199,5 +255,96 @@ describe('cfrSectionResource', () => {
     const result = (await cfrSectionResource.handler(params, ctx)) as Record<string, unknown>;
     expect(result.source).toBe('live');
     expect(result.bodyText).toBe('Live body.');
+  });
+
+  it('includes <XREF> pending-amendment notice and FR pendingRules on current numeric-part reads (#85, #87)', async () => {
+    mirrorReady.mockResolvedValue(true);
+    mirrorGetSection.mockResolvedValue({
+      title: 40,
+      part: '721',
+      section: '721.10070',
+      heading: '§ 721.10070 1,3-Butanediol, 3-methyl-.',
+      date: '2026-12-02',
+      bodyText: 'Section text.',
+      pendingAmendments: ['Link to an amendment published at 91 FR 72437, Nov. 10, 2026.'],
+    });
+    listPendingPartRules.mockResolvedValue({
+      rules: [
+        {
+          documentNumber: '2026-21051',
+          citation: '91 FR 65461',
+          effectiveOn: '2026-12-14',
+          title: 'Significant New Use Rules (26-1)',
+        },
+      ],
+      totalCount: 1,
+      degraded: false,
+    });
+    const ctx = handlerContext(cfrSectionResource);
+    const params = cfrSectionResource.params!.parse({
+      title: '40',
+      part: '721',
+      section: '721.10070',
+    });
+    const result = (await cfrSectionResource.handler(params, ctx)) as Record<string, unknown>;
+    expect(result.notice).toBe('Link to an amendment published at 91 FR 72437, Nov. 10, 2026.');
+    expect(result.pendingRules).toEqual([
+      {
+        documentNumber: '2026-21051',
+        citation: '91 FR 65461',
+        effectiveOn: '2026-12-14',
+        title: 'Significant New Use Rules (26-1)',
+      },
+    ]);
+    expect(listPendingPartRules).toHaveBeenCalledWith(40, '721', '2026-12-02', ctx);
+  });
+
+  it('appends degradation notice and omits pendingRules when FR lookup degrades (#85)', async () => {
+    mirrorReady.mockResolvedValue(false);
+    latestIssueDate.mockResolvedValue('2026-12-02');
+    getSectionText.mockResolvedValue({
+      title: 40,
+      part: '50',
+      section: '50.1',
+      heading: '§ 50.1 Definitions.',
+      date: '2026-12-02',
+      bodyText: 'Live body.',
+    });
+    listPendingPartRules.mockResolvedValue({
+      rules: [],
+      totalCount: 0,
+      degraded: true,
+      notice: 'Pending Federal Register final rules on 40 CFR 50 could not be checked.',
+    });
+    const ctx = handlerContext(cfrSectionResource);
+    const params = cfrSectionResource.params!.parse({ title: '40', part: '50', section: '50.1' });
+    const result = (await cfrSectionResource.handler(params, ctx)) as Record<string, unknown>;
+    expect(result.bodyText).toBe('Live body.');
+    expect(result).not.toHaveProperty('pendingRules');
+    expect(result.notice).toBe(
+      'Pending Federal Register final rules on 40 CFR 50 could not be checked.',
+    );
+  });
+
+  it('skips FR lookup on alphanumeric parts (#85)', async () => {
+    mirrorReady.mockResolvedValue(false);
+    latestIssueDate.mockResolvedValue('2026-12-02');
+    getSectionText.mockResolvedValue({
+      title: 14,
+      part: '1203a',
+      section: '1203a.100',
+      heading: '§ 1203a.100 Scope.',
+      date: '2026-12-02',
+      bodyText: 'Scope.',
+    });
+    const ctx = handlerContext(cfrSectionResource);
+    const params = cfrSectionResource.params!.parse({
+      title: '14',
+      part: '1203a',
+      section: '1203a.100',
+    });
+    const result = (await cfrSectionResource.handler(params, ctx)) as Record<string, unknown>;
+    expect(listPendingPartRules).not.toHaveBeenCalled();
+    expect(result).not.toHaveProperty('pendingRules');
   });
 });

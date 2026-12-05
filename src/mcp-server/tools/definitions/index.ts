@@ -9,6 +9,8 @@ import { getCfrSectionTool } from './get-cfr-section.tool.js';
 import { getDocketTool } from './get-docket.tool.js';
 import { getDocumentTool } from './get-document.tool.js';
 import { listOpenCommentsTool } from './list-open-comments.tool.js';
+import { listPublicInspectionTool } from './list-public-inspection.tool.js';
+import { searchDocketsTool } from './search-dockets.tool.js';
 import { searchRulesTool } from './search-rules.tool.js';
 
 export const allToolDefinitions = [
@@ -16,7 +18,9 @@ export const allToolDefinitions = [
   getDocumentTool,
   browseCfrTool,
   getCfrSectionTool,
+  searchDocketsTool,
   getDocketTool,
   findCommentsTool,
   listOpenCommentsTool,
+  listPublicInspectionTool,
 ];

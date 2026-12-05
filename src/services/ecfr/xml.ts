@@ -552,6 +552,26 @@ function extractBody(fragment: string, withoutLabels = false): string {
 }
 
 /**
+ * Extract `<XREF>` pending-amendment markers from a section or appendix
+ * fragment, in document order, deduplicated, with nested tags stripped and
+ * entities decoded. Uses {@link readBlocks} (backed by {@link CloserIndex}) so
+ * unclosed `<XREF>` openers parse in linear time, and ignores empty or
+ * self-closing `<XREF/>` markers. Kept outside {@link BODY_BLOCK_NAME} so the
+ * markers never alter `bodyText` or whole-part `sections[].offset`.
+ */
+function extractPendingAmendments(fragment: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const block of readBlocks(fragment, (name) => name === 'XREF')) {
+    const text = stripTags(block.inner);
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+  }
+  return out;
+}
+
+/**
  * The constructs that can precede a document's root — a declaration or
  * processing instruction, a comment, a doctype — by the opener that starts each
  * and the terminator that ends it. `<!--` comes before `<!`, which it also
@@ -779,6 +799,8 @@ export function parseCfrXml(xml: string): EcfrXmlContent {
     if (part) part.started = true;
     const { heading, rest } = splitHead(xml.slice(tag.end, closer.start));
 
+    const pendingAmendments = extractPendingAmendments(rest);
+
     if (kind === 'section') {
       const num = identifier(tag.attrs) ?? deriveSectionFromHeading(heading);
       sections.push({
@@ -786,6 +808,7 @@ export function parseCfrXml(xml: string): EcfrXmlContent {
         part: openPart,
         heading: heading || (num ? `§ ${num}` : '(untitled section)'),
         bodyText: extractBody(rest),
+        ...(pendingAmendments.length > 0 && { pendingAmendments }),
         ...governing(),
       });
       continue;
@@ -801,6 +824,7 @@ export function parseCfrXml(xml: string): EcfrXmlContent {
       part: openPart ?? partFromMetadata(tag.attrs),
       heading: heading || appendixId,
       bodyText: extractBody(rest),
+      ...(pendingAmendments.length > 0 && { pendingAmendments }),
     });
   }
 

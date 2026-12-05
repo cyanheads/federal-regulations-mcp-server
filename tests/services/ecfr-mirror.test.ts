@@ -421,6 +421,96 @@ describe('eCFR mirror ingest', () => {
     expect(await mod.mirrorReady()).toBe(false);
   });
 
+  it('refuses an index whose rows predate section <XREF> pending-amendment persistence (#87)', async () => {
+    // Marker 4 predates the cfr_section_xrefs aux table, so mirror reads would
+    // silently omit pending-amendment notices that live eCFR emits.
+    const mod = await seedMirror({ held: [14], corpus: [14], ingestVersion: 4 });
+    await mod.ecfrMirror.store.writeState({
+      status: 'complete',
+      completedAt: '2026-10-01T00:00:00Z',
+    });
+    expect(await mod.mirrorIngestStale()).toBe(true);
+    expect(await mod.mirrorReady()).toBe(false);
+  });
+
+  it('persists section <XREF> rows in document order, returns them on mirrorGetSection, and replaces them per title on refresh (#87)', async () => {
+    const mod = await seedMirror({ held: [], corpus: [14, 40] });
+    listTitles.mockResolvedValue([
+      { number: 14, name: 'Aeronautics and Space', latestIssueDate: '2026-12-02', reserved: false },
+      {
+        number: 40,
+        name: 'Protection of Environment',
+        latestIssueDate: '2026-12-02',
+        reserved: false,
+      },
+    ]);
+    fetchFullTitleXml.mockImplementation(async (title: number) =>
+      title === 40
+        ? `<DIV1 TYPE="TITLE" N="40">
+            <DIV5 TYPE="PART" N="721">
+              <DIV8 TYPE="SECTION" N="721.10070">
+                <HEAD>§ 721.10070 1,3-Butanediol, 3-methyl-.</HEAD>
+                <XREF ID="1">Link to an amendment published at 91 FR 72437, Nov. 10, 2026.</XREF>
+                <XREF ID="2">Link to an amendment published at 91 FR 75000, Nov. 20, 2026.</XREF>
+                <P>(a) Substance rules.</P>
+              </DIV8>
+              <DIV8 TYPE="SECTION" N="721.1">
+                <HEAD>§ 721.1 Scope.</HEAD>
+                <P>Clean section.</P>
+              </DIV8>
+            </DIV5>
+          </DIV1>`
+        : `<DIV1 TYPE="TITLE" N="14">
+            <DIV5 TYPE="PART" N="25">
+              <DIV8 TYPE="SECTION" N="25.1">
+                <HEAD>§ 25.1 Applicability.</HEAD>
+                <XREF ID="9">Link to an amendment published at 91 FR 60000, Oct. 1, 2026.</XREF>
+                <P>Airworthiness.</P>
+              </DIV8>
+            </DIV5>
+          </DIV1>`,
+    );
+    await mod.ecfrMirror.runSync({ mode: 'init', signal: new AbortController().signal });
+
+    expect(await mod.mirrorReady()).toBe(true);
+    const hit = await mod.mirrorGetSection(40, '721', '721.10070');
+    expect(hit?.bodyText).toBe('(a) Substance rules.');
+    expect(hit?.pendingAmendments).toEqual([
+      'Link to an amendment published at 91 FR 72437, Nov. 10, 2026.',
+      'Link to an amendment published at 91 FR 75000, Nov. 20, 2026.',
+    ]);
+    const clean = await mod.mirrorGetSection(40, '721', '721.1');
+    expect(clean?.pendingAmendments).toBeUndefined();
+
+    // Refresh Title 40 only: Title 40's xrefs clear when removed upstream,
+    // while Title 14's stored xrefs stay untouched.
+    listTitles.mockResolvedValue([
+      {
+        number: 40,
+        name: 'Protection of Environment',
+        latestIssueDate: '2026-12-04',
+        reserved: false,
+      },
+    ]);
+    fetchFullTitleXml.mockResolvedValue(`<DIV1 TYPE="TITLE" N="40">
+      <DIV5 TYPE="PART" N="721">
+        <DIV8 TYPE="SECTION" N="721.10070">
+          <HEAD>§ 721.10070 1,3-Butanediol, 3-methyl-.</HEAD>
+          <P>(a) Amended substance rules.</P>
+        </DIV8>
+      </DIV5>
+    </DIV1>`);
+    await mod.ecfrMirror.runSync({ mode: 'refresh', signal: new AbortController().signal });
+
+    const refreshed = await mod.mirrorGetSection(40, '721', '721.10070');
+    expect(refreshed?.bodyText).toBe('(a) Amended substance rules.');
+    expect(refreshed?.pendingAmendments).toBeUndefined();
+    const untouched = await mod.mirrorGetSection(14, '25', '25.1');
+    expect(untouched?.pendingAmendments).toEqual([
+      'Link to an amendment published at 91 FR 60000, Oct. 1, 2026.',
+    ]);
+  });
+
   it('stores a marked character and finds it by its base or its marked form', async () => {
     const mod = await seedMirror({ held: [], corpus: [10] });
     listTitles.mockResolvedValue([

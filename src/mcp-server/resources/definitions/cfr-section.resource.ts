@@ -16,16 +16,20 @@
 
 import { resource, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { joinNotices } from '@/mcp-server/tools/definitions/size-limit.js';
 import { describePartRewrite, normalizePart, sectionCite } from '@/services/ecfr/cite.js';
 import { getEcfrService } from '@/services/ecfr/ecfr-service.js';
 import { citedTitle, readSection } from '@/services/ecfr/read-section.js';
+import { getFederalRegisterService } from '@/services/federal-register/federal-register-service.js';
 import { DEFAULT_WINDOW_CHARS, windowText } from '@/services/text-window.js';
+
+const NUMERIC_PART = /^\d+$/;
 
 export const cfrSectionResource = resource('regulations://cfr/{title}/{part}/{section}', {
   name: 'cfr-section',
   title: 'CFR section (current)',
   description:
-    'Codified text of a current CFR section by title/part/section (e.g. regulations://cfr/40/50/50.1). Mirrors regulations_get_cfr_section at the current date and its default 64,000-character window — mirror-backed with a live eCFR fallback. The part and section resolve as the tool resolves them ("Part 141"; "61", "§ 141.61", "141.61(c)", "40 CFR 141.61"); `part` and `section` name what was read and `notice` says how, and also when hierarchyPath holds only the cited levels because eCFR could not supply the rest. When bodyTextNextOffset is present the section runs past the window — read on through regulations_get_cfr_section with that offset. Sections only; read an appendix through regulations_get_cfr_section with its `appendix` input.',
+    'Codified text of a current CFR section by title/part/section (e.g. regulations://cfr/40/50/50.1). Mirrors regulations_get_cfr_section at the current date and its default 64,000-character window — mirror-backed with a live eCFR fallback. The part and section resolve as the tool resolves them ("Part 141"; "61", "§ 141.61", "141.61(c)", "40 CFR 141.61"); `part` and `section` name what was read and `notice` says how, relays any eCFR `<XREF>` pending-amendment markers, notes when hierarchyPath holds only the cited levels, and reports Federal Register pendingRules degradation or >100 truncation. Numeric parts also include `pendingRules` (published Federal Register final rules on the part taking effect after `date`, part-level scope) when at least one matches. When bodyTextNextOffset is present the section runs past the window — read on through regulations_get_cfr_section with that offset. Sections only; read an appendix through regulations_get_cfr_section with its `appendix` input.',
   mimeType: 'application/json',
   params: z.object({
     title: z
@@ -61,9 +65,9 @@ export const cfrSectionResource = resource('regulations://cfr/{title}/{part}/{se
 
   async handler(params, ctx) {
     const titleNum = Number.parseInt(params.title, 10);
-    const written = decodeSegment(params.part);
+    const written = params.part;
     const part = normalizePart(written) ?? written;
-    const section = decodeSegment(params.section);
+    const section = params.section;
     const cited = citedTitle(section);
     if (cited !== undefined && cited !== titleNum) {
       throw ctx.fail(
@@ -81,16 +85,24 @@ export const cfrSectionResource = resource('regulations://cfr/{title}/{part}/{se
       );
     }
     const resolved = read.result.section ?? section;
-    const path = await getEcfrService().hierarchyPath(
-      titleNum,
-      { part, section: resolved },
-      read.result.date,
-      ctx,
-    );
+    const [pathOutcome, pendingOutcome] = await Promise.allSettled([
+      getEcfrService().hierarchyPath(titleNum, { part, section: resolved }, read.result.date, ctx),
+      NUMERIC_PART.test(part)
+        ? getFederalRegisterService().listPendingPartRules(titleNum, part, read.result.date, ctx)
+        : undefined,
+    ]);
+    if (pathOutcome.status === 'rejected') throw pathOutcome.reason;
+    if (pendingOutcome.status === 'rejected') throw pendingOutcome.reason;
+    const path = pathOutcome.value;
+    const pending = pendingOutcome.value;
     const cut = windowText(read.result.bodyText, { offset: 0, maxChars: DEFAULT_WINDOW_CHARS });
-    const notice = [describePartRewrite(written, part), read.rewrite, path.notice]
-      .filter(Boolean)
-      .join(' ');
+    const notice = joinNotices(
+      describePartRewrite(written, part),
+      read.rewrite,
+      path.notice,
+      ...(read.result.pendingAmendments ?? []),
+      pending?.notice,
+    );
     return {
       cfrCite: sectionCite(titleNum, part, resolved),
       title: titleNum,
@@ -105,6 +117,7 @@ export const cfrSectionResource = resource('regulations://cfr/{title}/{part}/{se
       bodyTextOffset: cut.offset,
       bodyTextLength: cut.length,
       ...(cut.nextOffset !== undefined && { bodyTextNextOffset: cut.nextOffset }),
+      ...(pending && pending.rules.length > 0 && { pendingRules: pending.rules }),
       ...(notice && { notice }),
     };
   },
@@ -120,17 +133,3 @@ export const cfrSectionResource = resource('regulations://cfr/{title}/{part}/{se
     ],
   }),
 });
-
-/**
- * A URI path segment as the caller wrote it. RFC 6570 expansion percent-encodes
- * a variable ("§ 141.61" travels as "%C2%A7%20141.61"), and the SDK's template
- * match hands the segment back without decoding it. A malformed escape is kept
- * as given, where it resolves to nothing and answers not_found.
- */
-function decodeSegment(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}

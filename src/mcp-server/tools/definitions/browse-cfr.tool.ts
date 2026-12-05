@@ -19,9 +19,9 @@
  * regulations_get_cfr_section. Its `section` resolves through the read path's
  * own candidates, so the cite forms that tool accepts list the same history.
  *
- * `page` / `per_page` page three lists: search results, a part's flattened
- * section listing in structure mode, and versions. Live search results are one
- * row per section — eCFR's index answers one hit per section version, and the
+ * `page` / `per_page` page four lists: search results, a division-filtered
+ * part listing and a part's flattened section listing in structure mode, and
+ * versions. Live search results are one row per section — eCFR's index answers one hit per section version, and the
  * service collapses the repeats — so `countBasis` says whether `totalCount`
  * counts sections or versions. Every notice a response carries is composed into
  * one string, since `notice` is last-wins.
@@ -36,6 +36,7 @@ import {
   ECFR_EARLIEST_DATE,
   ECFR_SEARCH_WINDOW,
   getEcfrService,
+  normalizeDivisionFilter,
   outsideCoverageMessage,
   today,
 } from '@/services/ecfr/ecfr-service.js';
@@ -45,7 +46,12 @@ import {
   sectionCandidates,
   stripCitePrefix,
 } from '@/services/ecfr/read-section.js';
-import type { EcfrSearchPage, EcfrVersionPage } from '@/services/ecfr/types.js';
+import type {
+  EcfrAvailableDivisions,
+  EcfrDivisionFilter,
+  EcfrSearchPage,
+  EcfrVersionPage,
+} from '@/services/ecfr/types.js';
 import {
   type MirrorScope,
   mirrorReady,
@@ -119,14 +125,63 @@ function raisePerPage(perPage: number): string {
   return perPage < PER_PAGE.max ? `, or raise per_page (max ${PER_PAGE.max})` : '';
 }
 
+/** Human-readable label for a division filter ("chapter XVII", "chapter I, subchapter D"). */
+function describeDivisionScope(filter: EcfrDivisionFilter): string {
+  return [
+    filter.subtitle && `subtitle ${filter.subtitle}`,
+    filter.chapter && `chapter ${filter.chapter}`,
+    filter.subchapter && `subchapter ${filter.subchapter}`,
+  ]
+    .filter((segment): segment is string => Boolean(segment))
+    .join(', ');
+}
+
+function capitalize(text: string): string {
+  return text ? `${text.charAt(0).toUpperCase()}${text.slice(1)}` : text;
+}
+
+/** Notice when a division filter matches no division in the title, listing what the title publishes. */
+function unmatchedDivisionNotice(
+  title: number,
+  filter: EcfrDivisionFilter,
+  date: string,
+  available: EcfrAvailableDivisions,
+): string {
+  const scope = describeDivisionScope(filter);
+  const levels: string[] = [];
+  if (available.subtitles.length > 0) levels.push(`subtitles: ${available.subtitles.join(', ')}`);
+  if (available.chapters.length > 0) levels.push(`chapters: ${available.chapters.join(', ')}`);
+  if (available.subchapters.length > 0) {
+    levels.push(`subchapters: ${available.subchapters.join(', ')}`);
+  }
+  if (levels.length === 0) {
+    return `No division matched ${scope} in title ${title} as of ${date}. Title ${title} has no subtitles, chapters, or subchapters.`;
+  }
+  const missing: string[] = [];
+  if (filter.subtitle && available.subtitles.length === 0) {
+    missing.push(`Title ${title} has no subtitles.`);
+  }
+  if (filter.chapter && available.chapters.length === 0) {
+    missing.push(`Title ${title} has no chapters.`);
+  }
+  if (filter.subchapter && available.subchapters.length === 0) {
+    missing.push(`Title ${title} has no subchapters.`);
+  }
+  return [
+    `No division matched ${scope} in title ${title} as of ${date}.`,
+    ...missing,
+    `Available in title ${title} — ${levels.join('; ')}.`,
+  ].join(' ');
+}
+
 const structureNode = z
   .object({
     type: z
       .string()
       .describe(
-        'Node type: title, subtitle, or chapter above a part; section or appendix in a part listing. Treat an unknown type as passthrough.',
+        'Node type: title, subtitle, or chapter at top level; part in a division-filtered listing; section or appendix in a part listing. Treat an unknown type as passthrough.',
       ),
-    identifier: z.string().describe('Node identifier (e.g. "40", "I", "50.1").'),
+    identifier: z.string().describe('Node identifier (e.g. "40", "I", "1910", "50.1").'),
     label: z.string().describe('Human-readable label, plain text.'),
     description: z.string().nullable().describe('Label description, or null.'),
     reserved: z.boolean().describe('True when the node is reserved/empty.'),
@@ -134,13 +189,31 @@ const structureNode = z
       .string()
       .nullable()
       .describe(
-        'Assembled cite → regulations_get_cfr_section: "40 CFR 50.1" for a section ("14 CFR 241 § 25" for one numbered without its part), "Appendix A-1 to Part 50, Title 40" for an appendix. Null on a level with no read path (title, subtitle, chapter).',
+        'Assembled cite → regulations_get_cfr_section: "29 CFR 1910" for a part, "40 CFR 50.1" for a section ("14 CFR 241 § 25" for one numbered without its part), "Appendix A-1 to Part 50, Title 40" for an appendix. Null on a level with no read path (title, subtitle, chapter).',
       ),
     appendix: z
       .string()
       .nullable()
       .describe(
         'On an appendix node, the identifier to pass straight back as regulations_get_cfr_section\'s `appendix` input; null on every other node type. It is free-form prose, not a letter ("Schedule I to Part 789", "Special Federal Aviation Regulation No. 88"), so pass it verbatim rather than abbreviating it.',
+      ),
+    subtitle: z
+      .string()
+      .nullable()
+      .describe(
+        'In a division-filtered part listing, the label of the subtitle the part sits under ("Subtitle B—Regulations Relating to Labor"); null when the title has no subtitles, and on every non-part node.',
+      ),
+    chapter: z
+      .string()
+      .nullable()
+      .describe(
+        'In a division-filtered part listing, the label of the chapter the part sits under ("Chapter XVII—Occupational Safety and Health Administration, Department of Labor"); null when the part sits directly under a subtitle or title, and on every non-part node.',
+      ),
+    subchapter: z
+      .string()
+      .nullable()
+      .describe(
+        'In a division-filtered part listing, the label of the subchapter the part sits under ("Subchapter D—Water Programs"); null when no subchapter encloses it, and on every non-part node.',
       ),
     subpart: z
       .string()
@@ -224,13 +297,13 @@ const versionRow = z
 export const browseCfrTool = tool('regulations_browse_cfr', {
   title: 'regulations_browse_cfr',
   description:
-    'Explore the codified Code of Federal Regulations via eCFR in three modes. "structure" lists all 50 titles; with a title, that title\'s top-level divisions (its chapters, or subtitles); and with a title and part, every section and appendix in the part, flattened and paged, each naming the subpart and subject group it sits under — the way to enumerate a part\'s sections without reading its text. "search" runs a full-text query across the codified CFR and returns matching sections with their hierarchy path and a snippet, one result per section, paged. "versions" lists the dates a part\'s or one section\'s text changed, oldest first per section, paged, with the latest amendment date; with changed_since, what changed across a title. Every mode accepts title and part to narrow the scope, and all three feed regulations_get_cfr_section — a version row\'s `date` reads that version. Every search result reports which corpus answered it — the synced local mirror or the live eCFR index — and what that corpus covers, in `source` and `sourceScope`.',
+    'Explore the codified Code of Federal Regulations via eCFR in three modes. "structure" lists all 50 titles; with a title alone, that title\'s top-level divisions (its chapters, or subtitles); with a title plus subtitle, chapter, and/or subchapter, every matching part flattened in document order and paged, each naming its enclosing subtitle, chapter, and subchapter; and with a title and part, every section and appendix in the part, flattened and paged, each naming the subpart and subject group it sits under — the way to enumerate a part\'s sections without reading its text. "search" runs a full-text query across the codified CFR and returns matching sections with their hierarchy path and a snippet, one result per section, paged. "versions" lists the dates a part\'s or one section\'s text changed, oldest first per section, paged, with the latest amendment date; with changed_since, what changed across a title. Every mode accepts title and part to narrow the scope, and all three feed regulations_get_cfr_section — a version row\'s `date` reads that version. Every search result reports which corpus answered it — the synced local mirror or the live eCFR index — and what that corpus covers, in `source` and `sourceScope`.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     mode: z
       .enum(['structure', 'search', 'versions'])
       .describe(
-        '"structure": list titles, a title\'s top-level divisions, or a part\'s sections and appendices, to find a cite. "search": full-text search the codified CFR for sections matching a phrase. "versions": list the dates a part\'s or section\'s text changed (title plus part or changed_since).',
+        '"structure": list titles, a title\'s top-level divisions, a division\'s parts (with subtitle/chapter/subchapter), or a part\'s sections and appendices, to find a cite. "search": full-text search the codified CFR for sections matching a phrase. "versions": list the dates a part\'s or section\'s text changed (title plus part or changed_since).',
       ),
     title: z
       .number()
@@ -239,13 +312,31 @@ export const browseCfrTool = tool('regulations_browse_cfr', {
       .max(50)
       .optional()
       .describe(
-        "CFR title number (1–50). Structure mode: omit to list all 50 titles; provide it alone to list the title's top-level divisions (chapters, or subtitles) — not the parts beneath them — or with part to list that part. Search mode: optional filter restricting matches to that title — e.g. 40 for environmental rules, 21 for food and drugs. Versions mode: required, with part or changed_since.",
+        "CFR title number (1–50). Structure mode: omit to list all 50 titles; provide it alone to list the title's top-level divisions (chapters, or subtitles); pair with subtitle, chapter, and/or subchapter to list matching parts; or pair with part to list that part's sections and appendices. Search mode: optional filter restricting matches to that title — e.g. 40 for environmental rules, 21 for food and drugs. Versions mode: required, with part or changed_since.",
+      ),
+    subtitle: z
+      .string()
+      .optional()
+      .describe(
+        'Structure mode: list parts under this subtitle within the title (e.g. "A", "Subtitle A", "Subt. B"). Matched case-insensitively after stripping an optional prefix; blank values count as omitted. Requires title and cannot be combined with part; ignored in search and versions modes.',
+      ),
+    chapter: z
+      .string()
+      .optional()
+      .describe(
+        'Structure mode: list parts under this chapter within the title — Roman or Arabic numerals (e.g. "XVII", "Chapter XVII", "Ch. I", "1"). Matched case-insensitively after stripping an optional prefix; blank values count as omitted. Requires title and cannot be combined with part; ignored in search and versions modes.',
+      ),
+    subchapter: z
+      .string()
+      .optional()
+      .describe(
+        'Structure mode: list parts under this subchapter within the title (e.g. "D", "Subchapter D", "Subch. A"). Combine with subtitle or chapter when a title repeats subchapter letters across divisions. Matched case-insensitively after stripping an optional prefix; blank values count as omitted. Requires title and cannot be combined with part; ignored in search and versions modes.',
       ),
     part: z
       .string()
       .optional()
       .describe(
-        'CFR part within the title, in every mode — structure mode lists every section and appendix in the part, flattened and paged by page/per_page; search mode restricts matches to text inside that part; versions mode lists the part\'s versions, appendices included. Requires title; a part on its own is rejected. Parts can be alphanumeric ("1203a", "16A") and are matched exactly once a leading "Part" or "Pt." is dropped, so pass the identifier as eCFR writes it — "58" ("Part 58" also reads as 58), not "058".',
+        'CFR part within the title, in every mode — structure mode lists every section and appendix in the part, flattened and paged by page/per_page (cannot be combined with subtitle, chapter, or subchapter); search mode restricts matches to text inside that part; versions mode lists the part\'s versions, appendices included. Requires title; a part on its own is rejected. Parts can be alphanumeric ("1203a", "16A") and are matched exactly once a leading "Part" or "Pt." is dropped, so pass the identifier as eCFR writes it — "58" ("Part 58" also reads as 58), not "058".',
       ),
     query: z
       .union([z.literal(''), z.string().min(2).describe('Search phrase, at least 2 characters.')])
@@ -278,12 +369,12 @@ export const browseCfrTool = tool('regulations_browse_cfr', {
       .optional()
       .default(1)
       .describe(
-        `1-based page of search results, of a part's listing in structure mode, or of versions (default 1); ignored by a structure listing above a part, which comes back whole. A truncation notice names the next page. Live eCFR search pages through its first ${ECFR_SEARCH_WINDOW.toLocaleString('en-US')} hits only, so a page starting past them is refused — narrow the query instead of paging deeper.`,
+        `1-based page of search results, of a division- or part-filtered listing in structure mode, or of versions (default 1); ignored by a top-level structure listing (all titles or a title's direct divisions), which comes back whole. A truncation notice names the next page. Live eCFR search pages through its first ${ECFR_SEARCH_WINDOW.toLocaleString('en-US')} hits only, so a page starting past them is refused — narrow the query instead of paging deeper.`,
       ),
     per_page: perPageInput(
       PER_PAGE,
       (bounds) =>
-        `Rows per page — search results, nodes of a part's listing in structure mode, or versions (${bounds}).`,
+        `Rows per page — search results, nodes of a division- or part-filtered listing in structure mode, or versions (${bounds}).`,
     ),
   }),
   output: z.object({
@@ -298,7 +389,7 @@ export const browseCfrTool = tool('regulations_browse_cfr', {
       .array(structureNode)
       .optional()
       .describe(
-        "Structure mode: the 50 titles, a title's top-level divisions, or this page of a part's sections and appendices in document order.",
+        "Structure mode: the 50 titles, a title's top-level divisions, this page of a division's parts, or this page of a part's sections and appendices in document order.",
       ),
     source: z
       .enum(['mirror', 'live'])
@@ -335,7 +426,7 @@ export const browseCfrTool = tool('regulations_browse_cfr', {
       .number()
       .optional()
       .describe(
-        "Total matches before pagination — search results (see countBasis for what they count), the nodes in a part's listing, or versions.",
+        'Total matches before pagination — search results (see countBasis for what they count), the nodes in a division- or part-filtered structure listing, or versions.',
       ),
     countBasis: z
       .enum(['sections', 'section_versions'])
@@ -346,14 +437,16 @@ export const browseCfrTool = tool('regulations_browse_cfr', {
     page: z
       .number()
       .optional()
-      .describe("The page served — of search results, a part's listing, or versions."),
+      .describe(
+        'The page served — of search results, a division- or part-filtered structure listing, or versions.',
+      ),
     truncated: z.boolean().optional().describe('True when another page follows this one.'),
     shown: z.number().optional().describe('Rows returned on this page.'),
     notice: z
       .string()
       .optional()
       .describe(
-        'Guidance: per_page above its ceiling, the next page to request, a page past the end, an empty result, what the count means, or how a section was read.',
+        'Guidance: per_page above its ceiling, the next page to request, a page past the end, an empty or unmatched result (including available division identifiers), what the count means, or how a section was read.',
       ),
   },
   enrichmentTrailer: {
@@ -380,6 +473,13 @@ export const browseCfrTool = tool('regulations_browse_cfr', {
       when: 'A part was given with no title. Part identifiers repeat across titles, and eCFR rejects a part filter that names no title.',
       recovery:
         'Add the title the part belongs to (e.g. title 40 with part 58), or drop part to search or browse the whole title set.',
+    },
+    {
+      reason: 'invalid_division_scope',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'Structure mode with subtitle, chapter, or subchapter given without title or alongside part.',
+      recovery:
+        "Pass title with subtitle, chapter, or subchapter (and no part) to list matching parts, or pass title with part alone to list that part's sections.",
     },
     {
       reason: 'versions_scope_required',
@@ -516,7 +616,7 @@ export const browseCfrTool = tool('regulations_browse_cfr', {
         );
       } else if (start + versions.length < totalCount) {
         notes.push(
-          `${label.charAt(0).toUpperCase()}${label.slice(1)} holds ${totalCount} versions${since}; this is page ${page} of ${lastPage}. Request page ${page + 1} for the next ${perPage}${raisePerPage(perPage)}.`,
+          `${capitalize(label)} holds ${totalCount} versions${since}; this is page ${page} of ${lastPage}. Request page ${page + 1} for the next ${perPage}${raisePerPage(perPage)}.`,
         );
         ctx.enrich.truncated({ shown: versions.length, cap: perPage, guidance: notes.join(' ') });
         return output;
@@ -525,17 +625,35 @@ export const browseCfrTool = tool('regulations_browse_cfr', {
       return output;
     }
 
-    // Only a part's listing and search results are paged; any other structure
-    // listing comes back whole, so a later page of it has nothing different to say.
+    // Only division-filtered part listings, a part's section listing, versions,
+    // and search results are paged; top-level structure listings come back whole.
     const unpagedNotice = (): void => {
       if (input.page > 1) {
         ctx.enrich.notice(
-          `page applies to search results and to a part's listing; this listing is complete in one response, so page ${input.page} returns it whole.`,
+          `page applies to search results, versions, and division- or part-filtered structure listings; this listing is complete in one response, so page ${input.page} returns it whole.`,
         );
       }
     };
 
     if (input.mode === 'structure') {
+      const division = normalizeDivisionFilter({
+        subtitle: input.subtitle,
+        chapter: input.chapter,
+        subchapter: input.subchapter,
+      });
+      if (division && input.title === undefined) {
+        throw ctx.fail(
+          'invalid_division_scope',
+          `Division filter (${describeDivisionScope(division)}) requires title in structure mode.`,
+        );
+      }
+      if (division && part) {
+        throw ctx.fail(
+          'invalid_division_scope',
+          `Division filter (${describeDivisionScope(division)}) cannot be combined with part ${part} in structure mode.`,
+        );
+      }
+
       if (input.title === undefined) {
         const nodes = await service.listTitleNodes(ctx);
         unpagedNotice();
@@ -556,6 +674,52 @@ export const browseCfrTool = tool('regulations_browse_cfr', {
         }
       }
       const date = input.date || (await service.latestIssueDate(input.title, ctx));
+
+      if (division) {
+        const listing = await service.browseDivisionParts(input.title, division, date, ctx);
+        const { page } = input;
+        const size = clampSize(input.per_page, PER_PAGE, 'regulations_browse_cfr', ctx);
+        const perPage = size.value;
+        const start = (page - 1) * perPage;
+        const shown = listing.nodes.slice(start, start + perPage);
+        const lastPage = Math.ceil(listing.nodes.length / perPage);
+        const scope = describeDivisionScope(division);
+        ctx.enrich({ page });
+        ctx.enrich.total(listing.nodes.length);
+        if (!listing.matched) {
+          ctx.enrich.notice(
+            joinNotices(
+              size.notice,
+              unmatchedDivisionNotice(input.title, division, date, listing.availableDivisions),
+            ),
+          );
+        } else if (listing.nodes.length === 0) {
+          ctx.enrich.notice(
+            joinNotices(
+              size.notice,
+              `${capitalize(scope)} of title ${input.title} lists no parts as of ${date}; it may be reserved.`,
+            ),
+          );
+        } else if (shown.length === 0) {
+          ctx.enrich.notice(
+            joinNotices(
+              size.notice,
+              `Page ${page} is past the end of ${scope}'s listing: its ${listing.nodes.length} parts end on page ${lastPage} at per_page ${perPage}. Request page ${lastPage} or earlier.`,
+            ),
+          );
+        } else if (start + shown.length < listing.nodes.length) {
+          ctx.enrich.truncated({
+            shown: shown.length,
+            cap: perPage,
+            guidance: joinNotices(
+              size.notice,
+              `${capitalize(scope)} holds ${listing.nodes.length} parts; this is page ${page} of ${lastPage}. Request page ${page + 1} for the next ${perPage}${raisePerPage(perPage)}.`,
+            ),
+          });
+        }
+        return { mode: 'structure' as const, date, nodes: shown };
+      }
+
       const nodes = await service.browseStructure(input.title, part, date, ctx);
       if (!part) {
         unpagedNotice();
@@ -704,13 +868,15 @@ export const browseCfrTool = tool('regulations_browse_cfr', {
     if (result.nodes) {
       lines.push(`**CFR structure** (mode: ${result.mode}, as of ${result.date ?? 'current'})`);
       lines.push('');
-      // A part listing names each node's subpart and subject group once, as a
-      // heading over the run of nodes it encloses, rather than on every line. A
-      // run that sits in no subpart after one that did gets its own heading, or
-      // it would read as part of the subpart above it.
+      // A division-filtered or part listing names each node's enclosing levels
+      // once, as a heading over the run of nodes it encloses, rather than on
+      // every line. A run that sits in no subpart after one that did gets its
+      // own heading, or it would read as part of the group above it.
       let placement = '';
       for (const n of result.nodes) {
-        const where = [n.subpart, n.subjectGroup].filter(Boolean).join(' › ');
+        const where = [n.subtitle, n.chapter, n.subchapter, n.subpart, n.subjectGroup]
+          .filter(Boolean)
+          .join(' › ');
         if (where !== placement)
           lines.push('', `_${escapeMarkdownInline(where || '(not in a subpart)')}_`);
         placement = where;

@@ -2,7 +2,7 @@
  * @fileoverview The ceiling every per_page and max_chars input shares: the field
  * schema and description in each REGULATIONS_CLAMP_LIMITS mode, the clamp value
  * table with its notice, log line, and counter, and the advertised schema of all
- * seven size fields in both modes. Per-tool tests prove only the wiring.
+ * nine size fields in both modes. Per-tool tests prove only the wiring.
  * @module tests/tools/size-limit.test
  */
 
@@ -171,12 +171,14 @@ it('reads the mode when the description is read, not when the field is built', a
   expect(schema.description).toBe('Rows (5–250, default 25).');
 });
 
-describe('the seven advertised size fields', () => {
+describe('the nine advertised size fields', () => {
   /** Floor and ceiling of each tool's size input, as the issue tables them. */
   const FIELDS = [
     ['regulations_search_rules', 'per_page', 2, 100],
     ['regulations_list_open_comments', 'per_page', 1, 100],
+    ['regulations_list_public_inspection', 'per_page', 1, 100],
     ['regulations_browse_cfr', 'per_page', 1, 50],
+    ['regulations_search_dockets', 'per_page', 5, 250],
     ['regulations_get_docket', 'per_page', 5, 250],
     ['regulations_find_comments', 'per_page', 5, 250],
     ['regulations_get_document', 'max_chars', 1, 200_000],

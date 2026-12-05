@@ -9,6 +9,7 @@
  * @module tests/tools/browse-cfr.tool.test
  */
 
+import { validateDefinitions } from '@cyanheads/mcp-ts-core/linter';
 import { getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { handlerContext } from '../helpers/handler-context.js';
@@ -16,6 +17,7 @@ import { markdownText } from '../helpers/markdown-text.js';
 
 const listTitleNodes = vi.hoisted(() => vi.fn());
 const browseStructure = vi.hoisted(() => vi.fn());
+const browseDivisionParts = vi.hoisted(() => vi.fn());
 const liveSearch = vi.hoisted(() => vi.fn());
 const latestIssueDate = vi.hoisted(() => vi.fn());
 const currentDate = vi.hoisted(() => vi.fn());
@@ -26,21 +28,24 @@ const mirrorScope = vi.hoisted(() => vi.fn());
 const mirrorSearch = vi.hoisted(() => vi.fn());
 const listVersions = vi.hoisted(() => vi.fn());
 
-vi.mock('@/services/ecfr/ecfr-service.js', () => ({
-  getEcfrService: () => ({
-    listTitleNodes,
-    browseStructure,
-    search: liveSearch,
-    latestIssueDate,
-    currentDate,
-    upToDateAsOf,
-    isLatestIssue,
-    listVersions,
-  }),
-  today: () => '2026-06-13',
-  ECFR_SEARCH_WINDOW: 10_000,
-  ECFR_EARLIEST_DATE: '2017-01-01',
-}));
+vi.mock('@/services/ecfr/ecfr-service.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/ecfr/ecfr-service.js')>();
+  return {
+    ...actual,
+    getEcfrService: () => ({
+      listTitleNodes,
+      browseStructure,
+      browseDivisionParts,
+      search: liveSearch,
+      latestIssueDate,
+      currentDate,
+      upToDateAsOf,
+      isLatestIssue,
+      listVersions,
+    }),
+    today: () => '2026-06-13',
+  };
+});
 vi.mock('@/services/ecfr-mirror/ecfr-mirror.js', () => ({
   mirrorReady,
   mirrorScope,
@@ -117,6 +122,7 @@ describe('browseCfrTool', () => {
   beforeEach(() => {
     listTitleNodes.mockReset();
     browseStructure.mockReset();
+    browseDivisionParts.mockReset();
     liveSearch.mockReset();
     latestIssueDate.mockReset();
     currentDate.mockReset();
@@ -147,6 +153,12 @@ describe('browseCfrTool', () => {
         description: null,
         reserved: false,
         cfrCite: null,
+        appendix: null,
+        subtitle: null,
+        chapter: null,
+        subchapter: null,
+        subpart: null,
+        subjectGroup: null,
       },
     ]);
     const ctx = handlerContext(browseCfrTool);
@@ -177,6 +189,11 @@ describe('browseCfrTool', () => {
         reserved: false,
         cfrCite: null,
         appendix: null,
+        subtitle: null,
+        chapter: null,
+        subchapter: null,
+        subpart: null,
+        subjectGroup: null,
       },
     ]);
     const ctx = handlerContext(browseCfrTool);
@@ -620,6 +637,9 @@ describe('browseCfrTool', () => {
           reserved: false,
           cfrCite: `40 CFR 141.${i + 1}`,
           appendix: null,
+          subtitle: null,
+          chapter: null,
+          subchapter: null,
           subpart: null,
           subjectGroup: null,
         })),
@@ -737,6 +757,9 @@ describe('browseCfrTool', () => {
           reserved: false,
           cfrCite: '40 CFR 50.1',
           appendix: null,
+          subtitle: null,
+          chapter: null,
+          subchapter: null,
           subpart: null,
           subjectGroup: null,
         },
@@ -748,6 +771,9 @@ describe('browseCfrTool', () => {
           reserved: false,
           cfrCite: 'Appendix A-1 to Part 50, Title 40',
           appendix: 'Appendix A-1 to Part 50',
+          subtitle: null,
+          chapter: null,
+          subchapter: null,
           subpart: null,
           subjectGroup: null,
         },
@@ -758,6 +784,33 @@ describe('browseCfrTool', () => {
     // The appendix handle has to reach content[] too, or a markdown-only client
     // sees an appendix it cannot follow.
     expect(structureText).toContain('`Appendix A-1 to Part 50`');
+
+    const divisionBlocks = browseCfrTool.format!({
+      mode: 'structure',
+      date: '2026-11-23',
+      nodes: [
+        {
+          type: 'part',
+          identifier: '1900',
+          label: 'Part 1900 [Reserved]',
+          description: 'Part 1900 [Reserved]',
+          reserved: true,
+          cfrCite: '29 CFR 1900',
+          appendix: null,
+          subtitle: 'Subtitle B—Regulations Relating to Labor',
+          chapter: 'Chapter XVII—OSHA',
+          subchapter: 'Subchapter A—General',
+          subpart: null,
+          subjectGroup: null,
+        },
+      ],
+    });
+    const divisionText = divisionBlocks.map((b) => (b.type === 'text' ? b.text : '')).join('');
+    expect(divisionText).toContain(
+      '_Subtitle B—Regulations Relating to Labor › Chapter XVII—OSHA › Subchapter A—General_',
+    );
+    expect(divisionText).toContain('_(reserved)_');
+    expect(divisionText).toContain('`29 CFR 1900` → regulations_get_cfr_section');
 
     const searchBlocks = browseCfrTool.format!({
       mode: 'search',
@@ -773,5 +826,112 @@ describe('browseCfrTool', () => {
     // The scope has to reach content[] too — a client reading only the markdown
     // must still see which corpus answered.
     expect(text).toContain('CFR titles 1, 11, 14');
+  });
+
+  it('passes MCP definition linter (including format-parity and error contracts) with zero diagnostics', () => {
+    const report = validateDefinitions({ tools: [browseCfrTool] });
+    expect(report.errors).toEqual([]);
+    expect(report.warnings).toEqual([]);
+    expect(report.passed).toBe(true);
+  });
+
+  it.each([
+    { mode: 'structure' as const, subtitle: 'A' },
+    { mode: 'structure' as const, chapter: 'XVII' },
+    { mode: 'structure' as const, subchapter: 'D' },
+    { mode: 'structure' as const, title: 29, chapter: 'XVII', part: '1910' },
+    { mode: 'structure' as const, title: 40, subchapter: 'D', part: '141' },
+  ])('rejects invalid division scope %j with invalid_division_scope', async (raw) => {
+    const ctx = handlerContext(browseCfrTool);
+    const input = browseCfrTool.input.parse(raw);
+    await expect(browseCfrTool.handler(input, ctx)).rejects.toMatchObject({
+      data: { reason: 'invalid_division_scope' },
+    });
+    expect(browseDivisionParts).not.toHaveBeenCalled();
+    expect(browseStructure).not.toHaveBeenCalled();
+    expect(listTitleNodes).not.toHaveBeenCalled();
+  });
+
+  it('treats blank division inputs as omitted and ignores division inputs in search and versions modes', async () => {
+    listTitleNodes.mockResolvedValue([]);
+    const ctx = handlerContext(browseCfrTool);
+    await browseCfrTool.handler(
+      browseCfrTool.input.parse({
+        mode: 'structure',
+        subtitle: ' ',
+        chapter: '',
+        subchapter: '  ',
+      }),
+      ctx,
+    );
+    expect(listTitleNodes).toHaveBeenCalledTimes(1);
+
+    mirrorReady.mockResolvedValue(false);
+    liveSearch.mockResolvedValue({ totalCount: 0, results: [] });
+    await browseCfrTool.handler(
+      browseCfrTool.input.parse({
+        mode: 'search',
+        query: 'ambient',
+        chapter: 'I',
+        subchapter: 'C',
+      }),
+      handlerContext(browseCfrTool),
+    );
+    expect(liveSearch).toHaveBeenCalledTimes(1);
+
+    listVersions.mockResolvedValue({ versions: [], totalCount: 0, latestAmendmentDate: null });
+    await browseCfrTool.handler(
+      browseCfrTool.input.parse({
+        mode: 'versions',
+        title: 40,
+        part: '141',
+        subtitle: 'A',
+        chapter: 'I',
+      }),
+      handlerContext(browseCfrTool),
+    );
+    expect(listVersions).toHaveBeenCalledTimes(1);
+  });
+
+  it('clamps per_page past 50 in division-filtered structure mode and preserves both notices', async () => {
+    latestIssueDate.mockResolvedValue('2026-11-19');
+    browseDivisionParts.mockResolvedValue({
+      matched: true,
+      availableDivisions: { subtitles: [], chapters: ['1'], subchapters: ['A'] },
+      nodes: Array.from({ length: 60 }, (_, i) => ({
+        type: 'part',
+        identifier: String(i + 1),
+        label: `Part ${i + 1}—Part ${i + 1}`,
+        description: `Part ${i + 1}`,
+        reserved: false,
+        cfrCite: `48 CFR ${i + 1}`,
+        appendix: null,
+        subtitle: null,
+        chapter: 'Chapter 1—Federal Acquisition Regulation',
+        subchapter: 'Subchapter A—General',
+        subpart: null,
+        subjectGroup: null,
+      })),
+    });
+
+    const result = await runToolContract(browseCfrTool, {
+      mode: 'structure',
+      title: 48,
+      chapter: '1',
+      per_page: 51,
+    });
+    const out = result.structuredContent as {
+      nodes: { identifier: string }[];
+      [key: string]: unknown;
+    };
+    expect(out.nodes).toHaveLength(50);
+    expect(out).toMatchObject({
+      page: 1,
+      totalCount: 60,
+      truncated: true,
+      shown: 50,
+      notice:
+        'Requested per_page 51; applied per_page 50, the largest this tool serves. Chapter 1 holds 60 parts; this is page 1 of 2. Request page 2 for the next 50.',
+    });
   });
 });
