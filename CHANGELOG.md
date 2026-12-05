@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.7.0](changelog/0.7.x/0.7.0.md) — 2026-12-05
+
+Add Regulations.gov docket search and Federal Register public-inspection tools, CFR division part browsing, pending-rule and XREF amendment notices, and opt-in usage reports.
+
 ## [0.6.2](changelog/0.6.x/0.6.2.md) — 2026-11-13
 
 Search by agency name or acronym and see the upstream total for supporting documents.
