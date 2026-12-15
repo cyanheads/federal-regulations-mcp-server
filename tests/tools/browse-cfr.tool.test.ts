@@ -17,7 +17,7 @@ import { markdownText } from '../helpers/markdown-text.js';
 
 const listTitleNodes = vi.hoisted(() => vi.fn());
 const browseStructure = vi.hoisted(() => vi.fn());
-const browseDivisionParts = vi.hoisted(() => vi.fn());
+const browseDivision = vi.hoisted(() => vi.fn());
 const liveSearch = vi.hoisted(() => vi.fn());
 const latestIssueDate = vi.hoisted(() => vi.fn());
 const currentDate = vi.hoisted(() => vi.fn());
@@ -35,7 +35,7 @@ vi.mock('@/services/ecfr/ecfr-service.js', async (importOriginal) => {
     getEcfrService: () => ({
       listTitleNodes,
       browseStructure,
-      browseDivisionParts,
+      browseDivision,
       search: liveSearch,
       latestIssueDate,
       currentDate,
@@ -43,7 +43,6 @@ vi.mock('@/services/ecfr/ecfr-service.js', async (importOriginal) => {
       isLatestIssue,
       listVersions,
     }),
-    today: () => '2026-06-13',
   };
 });
 vi.mock('@/services/ecfr-mirror/ecfr-mirror.js', () => ({
@@ -122,7 +121,7 @@ describe('browseCfrTool', () => {
   beforeEach(() => {
     listTitleNodes.mockReset();
     browseStructure.mockReset();
-    browseDivisionParts.mockReset();
+    browseDivision.mockReset();
     liveSearch.mockReset();
     latestIssueDate.mockReset();
     currentDate.mockReset();
@@ -180,26 +179,31 @@ describe('browseCfrTool', () => {
   });
 
   it('lists all titles in structure mode with no title (the headline browse goal)', async () => {
-    listTitleNodes.mockResolvedValue([
-      {
-        type: 'title',
-        identifier: '40',
-        label: 'Title 40—Protection of Environment',
-        description: null,
-        reserved: false,
-        cfrCite: null,
-        appendix: null,
-        subtitle: null,
-        chapter: null,
-        subchapter: null,
-        subpart: null,
-        subjectGroup: null,
-      },
-    ]);
+    listTitleNodes.mockResolvedValue({
+      date: '2026-08-06',
+      nodes: [
+        {
+          type: 'title',
+          identifier: '40',
+          label: 'Title 40—Protection of Environment',
+          description: null,
+          reserved: false,
+          cfrCite: null,
+          appendix: null,
+          subtitle: null,
+          chapter: null,
+          subchapter: null,
+          subpart: null,
+          subjectGroup: null,
+        },
+      ],
+    });
     const ctx = handlerContext(browseCfrTool);
     const input = browseCfrTool.input.parse({ mode: 'structure' });
     const result = await browseCfrTool.handler(input, ctx);
     expect(result.mode).toBe('structure');
+    expect(result.date).toBe('2026-08-06');
+    expect(currentDate).not.toHaveBeenCalled();
     expect(result.nodes).toHaveLength(1);
     expect(listTitleNodes).toHaveBeenCalled();
   });
@@ -572,7 +576,7 @@ describe('browseCfrTool', () => {
   });
 
   it('says a page past 1 of an unpaged structure listing returns the listing whole', async () => {
-    listTitleNodes.mockResolvedValue([]);
+    listTitleNodes.mockResolvedValue({ date: '2026-08-06', nodes: [] });
     const ctx = handlerContext(browseCfrTool);
     const result = await browseCfrTool.handler(
       browseCfrTool.input.parse({ mode: 'structure', page: 3 }),
@@ -623,13 +627,13 @@ describe('browseCfrTool', () => {
     );
   });
 
-  describe('per_page past 50', () => {
-    const clamped = 'Requested per_page 51; applied per_page 50, the largest this tool serves.';
+  describe('per_page past 2000', () => {
+    const clamped = 'Requested per_page 2001; applied per_page 2000, the largest this tool serves.';
 
-    it("pages a part's listing at 50, on both surfaces", async () => {
+    it("pages a part's listing at 2000, on both surfaces", async () => {
       latestIssueDate.mockResolvedValue('2026-08-05');
       browseStructure.mockResolvedValue(
-        Array.from({ length: 120 }, (_, i) => ({
+        Array.from({ length: 4_001 }, (_, i) => ({
           type: 'section',
           identifier: `141.${i + 1}`,
           label: `§ 141.${i + 1}`,
@@ -649,7 +653,7 @@ describe('browseCfrTool', () => {
         title: 40,
         part: '141',
         page: 2,
-        per_page: 51,
+        per_page: 2_001,
       });
       const structured = result.structuredContent as {
         nodes: { identifier: string }[];
@@ -657,21 +661,21 @@ describe('browseCfrTool', () => {
       };
 
       expect(structured.nodes.map((n) => n.identifier)).toEqual(
-        Array.from({ length: 50 }, (_, i) => `141.${51 + i}`),
+        Array.from({ length: 2_000 }, (_, i) => `141.${2_001 + i}`),
       );
-      const notice = `${clamped} Part 141 holds 120 sections and appendices; this is page 2 of 3. Request page 3 for the next 50.`;
+      const notice = `${clamped} Part 141 holds 4001 sections and appendices; this is page 2 of 3. Request page 3 for the next 2000.`;
       expect(structured).toMatchObject({
         page: 2,
-        totalCount: 120,
+        totalCount: 4_001,
         truncated: true,
-        shown: 50,
+        shown: 2_000,
         notice,
       });
       const text = (result.content ?? []).map((b) => (b.type === 'text' ? b.text : '')).join('\n');
       expect(markdownText(text)).toContain(notice);
     });
 
-    it('asks for versions 50 at a time', async () => {
+    it('asks for versions 2000 at a time', async () => {
       listVersions.mockResolvedValue({ versions: [], totalCount: 0, latestAmendmentDate: null });
       const ctx = handlerContext(browseCfrTool);
       await browseCfrTool.handler(
@@ -680,17 +684,17 @@ describe('browseCfrTool', () => {
           title: 40,
           part: '141',
           page: 2,
-          per_page: 51,
+          per_page: 2_001,
         }),
         ctx,
       );
-      expect(listVersions).toHaveBeenCalledWith(40, expect.anything(), 50, 50, ctx);
+      expect(listVersions).toHaveBeenCalledWith(40, expect.anything(), 2_000, 2_000, ctx);
       expect(getEnrichment(ctx).notice).toBe(
         `${clamped} eCFR lists no versions of part 141 of title 40: no such part exists there. Verify the cite with mode "structure", which lists a part's sections.`,
       );
     });
 
-    it('searches 50 at a time', async () => {
+    it('searches 2000 at a time', async () => {
       mirrorReady.mockResolvedValue(true);
       mirrorScope.mockResolvedValue(PARTIAL_MIRROR);
       mirrorSearch.mockImplementation(mirrorIndex([14], ['25']));
@@ -701,13 +705,13 @@ describe('browseCfrTool', () => {
           query: 'oxygen',
           title: 14,
           page: 2,
-          per_page: 51,
+          per_page: 2_001,
         }),
         ctx,
       );
-      expect(mirrorSearch).toHaveBeenCalledWith('oxygen', 14, undefined, 50, 50);
+      expect(mirrorSearch).toHaveBeenCalledWith('oxygen', 14, undefined, 2_000, 2_000);
       expect(getEnrichment(ctx).notice).toBe(
-        `${clamped} Page 2 is past the last page of results: 1 matches end on page 1 at per_page 50. Request page 1 or earlier.`,
+        `${clamped} Page 2 is past the last page of results: 1 matches end on page 1 at per_page 2000. Request page 1 or earlier.`,
       );
     });
   });
@@ -847,13 +851,13 @@ describe('browseCfrTool', () => {
     await expect(browseCfrTool.handler(input, ctx)).rejects.toMatchObject({
       data: { reason: 'invalid_division_scope' },
     });
-    expect(browseDivisionParts).not.toHaveBeenCalled();
+    expect(browseDivision).not.toHaveBeenCalled();
     expect(browseStructure).not.toHaveBeenCalled();
     expect(listTitleNodes).not.toHaveBeenCalled();
   });
 
   it('treats blank division inputs as omitted and ignores division inputs in search and versions modes', async () => {
-    listTitleNodes.mockResolvedValue([]);
+    listTitleNodes.mockResolvedValue({ date: '2026-08-06', nodes: [] });
     const ctx = handlerContext(browseCfrTool);
     await browseCfrTool.handler(
       browseCfrTool.input.parse({
@@ -893,12 +897,12 @@ describe('browseCfrTool', () => {
     expect(listVersions).toHaveBeenCalledTimes(1);
   });
 
-  it('clamps per_page past 50 in division-filtered structure mode and preserves both notices', async () => {
+  it('clamps per_page past 2000 in division-filtered structure mode and preserves both notices', async () => {
     latestIssueDate.mockResolvedValue('2026-11-19');
-    browseDivisionParts.mockResolvedValue({
+    browseDivision.mockResolvedValue({
       matched: true,
       availableDivisions: { subtitles: [], chapters: ['1'], subchapters: ['A'] },
-      nodes: Array.from({ length: 60 }, (_, i) => ({
+      nodes: Array.from({ length: 2_001 }, (_, i) => ({
         type: 'part',
         identifier: String(i + 1),
         label: `Part ${i + 1}—Part ${i + 1}`,
@@ -918,20 +922,22 @@ describe('browseCfrTool', () => {
       mode: 'structure',
       title: 48,
       chapter: '1',
-      per_page: 51,
+      per_page: 2_001,
     });
     const out = result.structuredContent as {
       nodes: { identifier: string }[];
       [key: string]: unknown;
     };
-    expect(out.nodes).toHaveLength(50);
+    expect(out.nodes).toHaveLength(2_000);
     expect(out).toMatchObject({
       page: 1,
-      totalCount: 60,
+      totalCount: 2_001,
       truncated: true,
-      shown: 50,
+      shown: 2_000,
       notice:
-        'Requested per_page 51; applied per_page 50, the largest this tool serves. Chapter 1 holds 60 parts; this is page 1 of 2. Request page 2 for the next 50.',
+        'Requested per_page 2001; applied per_page 2000, the largest this tool serves. Chapter 1 holds 2001 parts and appendices; this is page 1 of 2. Request page 2 for the next 2000.',
     });
+    const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n');
+    expect(markdownText(text)).toContain(out.notice);
   });
 });

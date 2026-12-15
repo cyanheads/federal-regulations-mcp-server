@@ -491,17 +491,12 @@ function readCorpusTitles(handle: SqliteHandle): number[] | undefined {
 
 /** Read a section's stored `<XREF>` markers in document order, or empty when absent. */
 function readPendingAmendments(handle: SqliteHandle, id: string): string[] {
-  try {
-    return handle
-      .prepare<{ text: string }>(
-        `SELECT text FROM ${PENDING_AMENDMENTS_TABLE} WHERE id = ? ORDER BY position ASC;`,
-      )
-      .all(id)
-      .map((r) => String(r.text));
-  } catch {
-    // An index predating the xrefs table has no such table to read.
-    return [];
-  }
+  return handle
+    .prepare<{ text: string }>(
+      `SELECT text FROM ${PENDING_AMENDMENTS_TABLE} WHERE id = ? ORDER BY position ASC;`,
+    )
+    .all(id)
+    .map((r) => String(r.text));
 }
 
 /**

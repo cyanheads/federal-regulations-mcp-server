@@ -10,6 +10,7 @@ const LOOKUP_TIMEOUT_MS = 2_000;
 const agencyCatalog = z
   .array(
     z.object({
+      child_slugs: z.array(z.string().min(1)).optional(),
       name: z.string().min(1),
       parent_id: z.number().nullable(),
       short_name: z.string().nullable(),
@@ -48,19 +49,46 @@ function indexCatalog(agencies: Agency[]): Catalog {
   return { bySlug, byName, byAcronym };
 }
 
-function resolveAcronym(value: string, matches: Agency[]): string {
-  const roots = matches.filter((agency) => agency.parent_id === null);
-  const match = matches.length === 1 ? matches[0] : roots.length === 1 ? roots[0] : undefined;
-  if (match) return match.slug;
-  const candidates = matches.map((agency) => agency.slug).sort();
-  throw validationError(
-    `Agency acronym "${value}" is ambiguous. Choose a Federal Register agency slug: ${candidates.join(', ')}.`,
-    {
+/** Only public inspection filters locally, without an upstream validator for unknown values. */
+function resolveValues(values: string[], catalog: Catalog, target: 'documents' | 'inspection') {
+  const rewrites: AgencyRewrite[] = [];
+  const errors: string[] = [];
+  const agencies: string[] = [];
+  for (const value of values) {
+    const key = value.toLowerCase();
+    let agency = catalog.bySlug.get(key) ?? catalog.byName.get(key);
+    const matches = catalog.byAcronym.get(key);
+    if (!agency && matches) {
+      const eligible =
+        matches.length === 1 ? matches : matches.filter((match) => match.parent_id === null);
+      if (eligible.length === 1) agency = eligible[0];
+      if (!agency) {
+        const candidates = matches.map((match) => match.slug).sort();
+        errors.push(
+          `Agency acronym "${value}" is ambiguous. Choose a Federal Register agency slug: ${candidates.join(', ')}.`,
+        );
+        if (target === 'documents') break;
+        continue;
+      }
+    }
+    if (!agency && target === 'inspection') {
+      errors.push(`Unknown Federal Register agency "${value}".`);
+      continue;
+    }
+    const slug = agency?.slug ?? value;
+    if (slug !== value) rewrites.push({ original: value, slug });
+    agencies.push(slug);
+  }
+  if (errors.length) {
+    throw validationError(errors.join(' '), {
       reason: 'invalid_filter',
       parameters: ['agencies'],
-      recovery: { hint: 'Pass one of the candidate Federal Register agency slugs in agencies.' },
-    },
-  );
+      ...(target === 'documents' && {
+        recovery: { hint: 'Pass one of the candidate Federal Register agency slugs in agencies.' },
+      }),
+    });
+  }
+  return { agencies, rewrites };
 }
 
 /** One cache per Federal Register service, scoped to its configured upstream. */
@@ -129,15 +157,22 @@ export class AgencyResolver {
     ctx.signal.throwIfAborted();
     if (!catalog) return { agencies: values, rewrites: [] };
 
-    const rewrites: AgencyRewrite[] = [];
-    const agencies = values.map((value) => {
-      const key = value.toLowerCase();
-      const exact = catalog.bySlug.get(key) ?? catalog.byName.get(key);
-      const acronym = catalog.byAcronym.get(key);
-      const slug = exact?.slug ?? (acronym ? resolveAcronym(value, acronym) : value);
-      if (slug !== value) rewrites.push({ original: value, slug });
-      return slug;
-    });
-    return { agencies, rewrites };
+    return resolveValues(values, catalog, 'documents');
+  }
+
+  /** Resolve and expand against one snapshot. Missing hierarchy data requires direct matching. */
+  async resolveForInspection(values: string[], ctx: Context) {
+    const catalog = await this.load(ctx);
+    ctx.signal.throwIfAborted();
+    if (!catalog) return;
+    const { agencies, rewrites } = resolveValues(values, catalog, 'inspection');
+    // Set iteration visits appended descendants once, even for overlapping branches or cycles.
+    const slugs = new Set(agencies.map((slug) => slug.toLowerCase()));
+    for (const slug of slugs) {
+      const children = catalog.bySlug.get(slug)?.child_slugs;
+      if (!children) return;
+      for (const child of children) slugs.add(child.toLowerCase());
+    }
+    return { slugs, rewrites };
   }
 }

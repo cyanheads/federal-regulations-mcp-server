@@ -274,6 +274,27 @@ describe('mirrorSearch', () => {
     expect(pages.every((p) => p.totalCount === 25 && p.countBasis === 'sections')).toBe(true);
   });
 
+  it('keeps adjacent 2,000-row pages in order across tied scores', async () => {
+    const mod = await seedMirror({ held: [14] });
+    await mod.ecfrMirror.store.applyBatch(
+      Array.from({ length: 4_001 }, (_, i) => section(14, '25', `25.${1000 + i}`, 'oxygen')),
+      [],
+    );
+    const cites = [];
+    for (const offset of [0, 2_000, 4_000, 6_000]) {
+      const page = await mod.mirrorSearch('oxygen', 14, '25', 2_000, offset);
+      expect(page).toMatchObject({
+        totalCount: 4_001,
+        hasMore: offset < 4_000,
+        countBasis: 'sections',
+      });
+      expect(page.results).toHaveLength(Math.min(2_000, Math.max(0, 4_001 - offset)));
+      expect(page.results.every((hit) => hit.part === '25')).toBe(true);
+      cites.push(...page.results.map((hit) => hit.cfrCite));
+    }
+    expect(cites).toEqual(Array.from({ length: 4_001 }, (_, i) => `14 CFR 25.${1000 + i}`));
+  });
+
   it('answers an offset past the last row with no rows and the true total', async () => {
     const mirrorSearch = await seedSections();
     const past = await mirrorSearch('oxygen', 14, undefined, 20, 40);
@@ -383,6 +404,27 @@ describe('eCFR mirror ingest', () => {
     expect(await mod.ecfrMirror.getByIds(['14:25:25'])).toHaveLength(0);
     const scoped = await mod.mirrorSearch('traffic', 14, '25', 20, 0);
     expect(scoped.results).toEqual([]);
+  });
+
+  it('keeps a completed index without a metadata table out of service', async () => {
+    const mod = await seedMirror({ held: [14], withMeta: false });
+    await mod.ecfrMirror.store.writeState({
+      status: 'complete',
+      completedAt: '2026-06-08T00:00:00Z',
+    });
+    expect(await mod.ecfrMirror.ready()).toBe(true);
+    expect(await mod.mirrorReady()).toBe(false);
+  });
+
+  it('surfaces an unreadable xref table on a ready mirror', async () => {
+    const mod = await seedMirror({ held: [14], ingestVersion: 5 });
+    await mod.ecfrMirror.store.applyBatch([section(14, '25', '25.1', 'Scope.')], []);
+    await mod.ecfrMirror.store.writeState({
+      status: 'complete',
+      completedAt: '2026-06-08T00:00:00Z',
+    });
+    expect(await mod.mirrorReady()).toBe(true);
+    await expect(mod.mirrorGetSection(14, '25', '25.1')).rejects.toThrow(/cfr_section_xrefs/);
   });
 
   it('refuses to serve an index written by a superseded ingester', async () => {

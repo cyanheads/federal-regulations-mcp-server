@@ -15,7 +15,7 @@
  * @module services/federal-register/federal-register-service
  */
 
-import type { Context } from '@cyanheads/mcp-ts-core';
+import { type Context, z } from '@cyanheads/mcp-ts-core';
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
 import {
   JsonRpcErrorCode,
@@ -28,11 +28,12 @@ import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
 import { fetchWithTimeout, withExtra } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '@/config/server-config.js';
 import { decodeNumericReference } from '@/services/character-references.js';
-import { type RequestBudget, requestBudget } from '@/services/request-budget.js';
+import { requestBudget } from '@/services/request-budget.js';
 import { type TextWindow, windowText } from '@/services/text-window.js';
 import { rethrowTransportFailure, runUpstream } from '@/services/upstream-failure.js';
 import { AgencyResolver } from './agency-resolver.js';
 import { commentPeriodOpen, easternToday } from './comment-period.js';
+import { FR_DOCUMENT_NUMBER_PATTERN, normalizeFrDocumentNumber } from './document-number.js';
 import { renderGpoText } from './gpo-text.js';
 import type {
   CfrReference,
@@ -41,6 +42,8 @@ import type {
   FrCitationResponse,
   FrDocumentClass,
   FrDocumentDetail,
+  FrDocumentLink,
+  FrDocumentTreatment,
   FrFilters,
   FrPrintedPages,
   FrPublicInspectionDocument,
@@ -60,6 +63,7 @@ import type {
   RawFrSearchResponse,
   RegulationsGovHandles,
 } from './types.js';
+import { FR_MAX_ITEMS } from './types.js';
 
 const TIMEOUT_MS = 15_000;
 const BASE_DELAY_MS = 300;
@@ -74,6 +78,21 @@ const PENDING_RULES_TTL_MS = 15 * 60_000;
 const PENDING_RULES_CACHE_ENTRIES = 64;
 const PENDING_RULE_FIELDS = ['document_number', 'citation', 'effective_on', 'title'] as const;
 const NUMERIC_PART = /^\d+$/;
+
+/** An empty Federal Register result can omit the results array entirely. */
+const pendingRulesEnvelope = z.object({
+  count: z.int().nonnegative(),
+  results: z
+    .array(
+      z.object({
+        citation: z.string().nullish(),
+        document_number: z.string().trim().min(1),
+        effective_on: z.iso.date(),
+        title: z.string().nullish(),
+      }),
+    )
+    .optional(),
+});
 
 /** Fields requested from the list/search endpoint. */
 const SEARCH_FIELDS = [
@@ -99,6 +118,9 @@ const SEARCH_FIELDS = [
   'presidential_document_number',
   'signing_date',
   'president',
+  'disposition_notes',
+  'corrections',
+  'correction_of',
 ] as const;
 
 /** Detects an HTML error page returned with a non-error HTTP status. */
@@ -106,11 +128,8 @@ function looksLikeHtml(text: string): boolean {
   return /^\s*<(!DOCTYPE\s+html|html[\s>])/i.test(text);
 }
 
-/** Upper bound on one `/documents.json` page — a larger `per_page` silently falls back to 20. */
+/** The Federal Register rejects larger document pages with HTTP 400. */
 const FR_MAX_PER_PAGE = 2000;
-
-/** The most items the Federal Register serves for one query; a page reaching past it is a 400. */
-const FR_MAX_ITEMS = 10_000;
 
 /** The fields the open-comment window renders. */
 const OPEN_COMMENT_FIELDS = [
@@ -120,6 +139,8 @@ const OPEN_COMMENT_FIELDS = [
   'agencies',
   'publication_date',
   'comments_close_on',
+  'significant',
+  'cfr_references',
   'docket_ids',
   'regulations_dot_gov_info',
   'comment_url',
@@ -207,13 +228,6 @@ function fullTextWindow(
   };
 }
 
-/** One shared in-flight pending-part-rules fetch tracked by cache key. */
-interface PendingRulesInFlight {
-  controller: AbortController;
-  promise: Promise<PendingPartRulesResult>;
-  waiters: number;
-}
-
 export class FederalRegisterService {
   private readonly baseUrl: string;
   private readonly agencyResolver?: AgencyResolver;
@@ -222,8 +236,6 @@ export class FederalRegisterService {
     string,
     { expiresAt: number; result: PendingPartRulesResult }
   >();
-  /** Shared in-flight pending-part-rules loads so concurrent callers share one fetch without coupling aborts. */
-  private readonly pendingRulesInFlight = new Map<string, PendingRulesInFlight>();
 
   constructor(_config: AppConfig, _storage: StorageService) {
     const config = getServerConfig();
@@ -411,6 +423,7 @@ export class FederalRegisterService {
     asOf: string,
     ctx: Context,
   ): Promise<OpenCommentsResponse> {
+    ctx.signal.throwIfAborted();
     const pending = this.resolveAgencies(params.agencies, ctx);
     const resolution = pending && (await pending);
     const search = new URLSearchParams();
@@ -428,6 +441,7 @@ export class FederalRegisterService {
     for (const field of OPEN_COMMENT_FIELDS) search.append('fields[]', field);
 
     const fetchPage = (page: number): Promise<RawFrSearchResponse> => {
+      ctx.signal.throwIfAborted();
       const pageSearch = new URLSearchParams(search);
       pageSearch.set('page', String(page));
       return this.fetchJson<RawFrSearchResponse>(
@@ -455,6 +469,7 @@ export class FederalRegisterService {
       Array.from({ length: Math.max(0, pages - 1) }, (_, i) => fetchPage(i + 2)),
     );
 
+    ctx.signal.throwIfAborted();
     // Keyed by document number: a document published between two page requests
     // shifts the newest-first pages by one, and would otherwise repeat.
     const byNumber = new Map<string, OpenCommentRule>();
@@ -463,7 +478,17 @@ export class FederalRegisterService {
       const rule = normalizeOpenCommentRule(doc);
       byNumber.set(rule.documentNumber, rule);
     }
-    const results = [...byNumber.values()].sort(
+    // Filtering upstream would hide how many distinct open documents lack a determination.
+    const results: OpenCommentRule[] = [];
+    let undeterminedCount = 0;
+    for (const rule of byNumber.values()) {
+      if (params.significant !== undefined && rule.significant !== params.significant) {
+        if (rule.significant === null) undeterminedCount++;
+        continue;
+      }
+      results.push(rule);
+    }
+    results.sort(
       (a, b) =>
         a.commentsCloseOn.localeCompare(b.commentsCloseOn) ||
         documentNumberOrder(a.documentNumber, b.documentNumber),
@@ -471,6 +496,7 @@ export class FederalRegisterService {
     return {
       results,
       truncated: count >= FR_MAX_ITEMS,
+      ...(params.significant !== undefined && { undeterminedCount }),
       ...(resolution?.rewrites.length && { agencyRewrites: resolution.rewrites }),
     };
   }
@@ -480,17 +506,19 @@ export class FederalRegisterService {
    * when no date is given, or `/public-inspection-documents.json?conditions[available_on]=YYYY-MM-DD`
    * for a specific day. Both endpoints return the whole day's filings (~100–200)
    * and ignore upstream filter/paging parameters, so filtering and paging happen
-   * locally in the calling tool. Agency filters still resolve through
-   * {@link AgencyResolver} so catalog names and unambiguous acronyms resolve
-   * consistently with `search` and `listOpenComments`.
+   * locally in the calling tool. Validate agencies before fetching filings
+   * and expand descendants because filings can omit the parent department.
    */
   async listPublicInspection(
     params: FrPublicInspectionParams,
     ctx: Context,
   ): Promise<FrPublicInspectionResponse> {
     ctx.signal.throwIfAborted();
-    const pending = this.resolveAgencies(params.agencies, ctx);
-    const resolution = pending && (await pending);
+    const agencies = params.agencies;
+    const resolution = agencies?.length
+      ? await this.agencyResolver?.resolveForInspection(agencies, ctx)
+      : undefined;
+    ctx.signal.throwIfAborted();
 
     const url = params.date
       ? `${this.baseUrl}/public-inspection-documents.json?${new URLSearchParams({ 'conditions[available_on]': params.date }).toString()}`
@@ -501,12 +529,18 @@ export class FederalRegisterService {
       ctx,
       'FederalRegisterService.listPublicInspection',
     );
-    const resolvedAgencies = resolution?.agencies ?? params.agencies;
     return {
       regularFilingsUpdatedAt: nonBlank(raw.regular_filings_updated_at),
       specialFilingsUpdatedAt: nonBlank(raw.special_filings_updated_at),
       results: (raw.results ?? []).map(normalizePublicInspectionDocument),
-      ...(resolvedAgencies?.length && { resolvedAgencies }),
+      ...(agencies?.length && {
+        agencyFilter: resolution
+          ? { slugs: resolution.slugs }
+          : {
+              slugs: new Set(agencies.map((value) => value.toLowerCase())),
+              fallback: this.agencyResolver ? 'unavailable' : 'disabled',
+            },
+      }),
       ...(resolution?.rewrites.length && { agencyRewrites: resolution.rewrites }),
     };
   }
@@ -520,17 +554,15 @@ export class FederalRegisterService {
    * Register rejects alphanumeric `conditions[cfr][part]` values with HTTP 400.
    * Runs one attempt with no retries under a short timeout inside the request's
    * budget, caching successful responses in a bounded TTL cache keyed on
-   * `(title, part, afterDate)` and deduplicating concurrent in-flight loads
-   * without letting one caller's abort or budget expiry cancel another caller's
-   * load. Every upstream, budget, or parse failure degrades to an empty list
-   * with an actionable `notice` (uncached); only `ctx.signal.aborted` propagates.
+   * `(title, part, afterDate)`. Concurrent misses have independent deadlines.
+   * Upstream, budget and parse failures yield an uncached notice. A caller's
+   * cancellation propagates to the fetch and back to the caller.
    */
   async listPendingPartRules(
     title: number,
     part: string,
     afterDate: string,
     ctx: Context,
-    budget?: RequestBudget,
   ): Promise<PendingPartRulesResult> {
     ctx.signal.throwIfAborted();
     if (!NUMERIC_PART.test(part)) {
@@ -549,73 +581,17 @@ export class FederalRegisterService {
 
     const key = `${title}/${part}/${afterDate}`;
     const cached = this.pendingRulesCache.get(key);
-    if (cached && Date.now() < cached.expiresAt) return cached.result;
+    if (cached && Date.now() < cached.expiresAt) return structuredClone(cached.result);
     if (cached) this.pendingRulesCache.delete(key);
 
-    const activeBudget = budget ?? requestBudget(ctx);
+    const budget = requestBudget(ctx);
     const degraded: PendingPartRulesResult = {
       rules: [],
       totalCount: 0,
       degraded: true,
       notice: pendingRulesDegradedNotice(title, part, nextDay),
     };
-    if (activeBudget.expired() || activeBudget.signal.aborted) {
-      ctx.signal.throwIfAborted();
-      return degraded;
-    }
-
-    let entry = this.pendingRulesInFlight.get(key);
-    if (!entry) {
-      const controller = new AbortController();
-      const created: PendingRulesInFlight = {
-        controller,
-        waiters: 0,
-        promise: this.loadPendingPartRules(
-          title,
-          part,
-          afterDate,
-          nextDay,
-          key,
-          controller,
-          ctx,
-          degraded,
-        ).finally(() => {
-          if (this.pendingRulesInFlight.get(key) === created) {
-            this.pendingRulesInFlight.delete(key);
-          }
-        }),
-      };
-      this.pendingRulesInFlight.set(key, created);
-      entry = created;
-    }
-
-    entry.waiters += 1;
-    const callerSignal = AbortSignal.any([ctx.signal, activeBudget.signal]);
-    try {
-      const result = await awaitWithSignal(entry.promise, callerSignal, ctx, degraded);
-      ctx.signal.throwIfAborted();
-      return result;
-    } finally {
-      entry.waiters -= 1;
-      if (entry.waiters === 0) {
-        if (this.pendingRulesInFlight.get(key) === entry) {
-          this.pendingRulesInFlight.delete(key);
-        }
-        entry.controller.abort();
-      }
-    }
-  }
-
-  private async loadPendingPartRules(
-    title: number,
-    part: string,
-    afterDate: string,
-    nextDay: string,
-    cacheKey: string,
-    sharedController: AbortController,
-    ctx: Context,
-    degraded: PendingPartRulesResult,
-  ): Promise<PendingPartRulesResult> {
+    if (budget.expired() || budget.signal.aborted) return degraded;
     const search = new URLSearchParams();
     search.append('conditions[type][]', 'RULE');
     search.set('conditions[cfr][title]', String(title));
@@ -626,69 +602,67 @@ export class FederalRegisterService {
 
     const url = `${this.baseUrl}/documents.json?${search.toString()}`;
     const reqCtx = withExtra(ctx, { operation: 'FederalRegisterService.listPendingPartRules' });
-    const timeoutController = new AbortController();
-    const expiry = new DOMException(
-      `FederalRegisterService.listPendingPartRules exceeded its ${PENDING_RULES_TIMEOUT_MS}ms deadline.`,
-      'TimeoutError',
-    );
-    const timer = setTimeout(() => timeoutController.abort(expiry), PENDING_RULES_TIMEOUT_MS);
-    const attemptSignal = AbortSignal.any([sharedController.signal, timeoutController.signal]);
 
+    let parsed: unknown;
     try {
-      const response = await fetchWithTimeout(url, PENDING_RULES_TIMEOUT_MS, reqCtx, {
-        signal: attemptSignal,
-        expectedStatuses: [400, 404, 429],
-      });
-      const text = await response.text();
-      if (looksLikeHtml(text)) return degraded;
-      const parsed: unknown = JSON.parse(text);
-      if (!isValidPendingRulesEnvelope(parsed)) return degraded;
-
-      const rules: PendingPartRule[] = [];
-      for (const doc of parsed.results ?? []) {
-        if (typeof doc !== 'object' || doc === null) continue;
-        const documentNumber = nonBlank(doc.document_number);
-        const effectiveOn = nonBlank(doc.effective_on);
-        if (!documentNumber || !effectiveOn || effectiveOn <= afterDate) continue;
-        rules.push({
-          documentNumber,
-          citation: nonBlank(doc.citation),
-          effectiveOn,
-          title: doc.title?.trim() || '(untitled)',
-        });
-      }
-      rules.sort(
-        (a, b) =>
-          a.effectiveOn.localeCompare(b.effectiveOn) ||
-          documentNumberOrder(a.documentNumber, b.documentNumber),
+      const response = await fetchWithTimeout(
+        url,
+        budget.attemptMs(PENDING_RULES_TIMEOUT_MS),
+        reqCtx,
+        {
+          signal: budget.signal,
+          expectedStatuses: [400, 404, 429],
+        },
       );
-
-      const totalCount = parsed.count;
-      const notice =
-        totalCount > PENDING_RULES_MAX_PER_PAGE
-          ? `Showing the first ${rules.length} of ${totalCount.toLocaleString('en-US')} published final rules on ${title} CFR ${part} taking effect after ${afterDate}; call regulations_search_rules with type ["RULE"], cfr_title ${title}, cfr_part "${part}", and effective_after "${nextDay}" for the complete list.`
-          : undefined;
-      const result: PendingPartRulesResult = {
-        rules,
-        totalCount,
-        degraded: false,
-        ...(notice && { notice }),
-      };
-
-      this.pendingRulesCache.set(cacheKey, {
-        result,
-        expiresAt: Date.now() + PENDING_RULES_TTL_MS,
-      });
-      for (const oldest of this.pendingRulesCache.keys()) {
-        if (this.pendingRulesCache.size <= PENDING_RULES_CACHE_ENTRIES) break;
-        this.pendingRulesCache.delete(oldest);
-      }
-      return result;
+      const text = await response.text();
+      budget.signal.throwIfAborted();
+      if (looksLikeHtml(text)) return degraded;
+      parsed = JSON.parse(text);
     } catch {
+      ctx.signal.throwIfAborted();
       return degraded;
-    } finally {
-      clearTimeout(timer);
     }
+    const envelope = pendingRulesEnvelope.safeParse(parsed);
+    if (!envelope.success) return degraded;
+    const { count: totalCount, results = [] } = envelope.data;
+    if (results.length !== Math.min(totalCount, PENDING_RULES_MAX_PER_PAGE)) return degraded;
+
+    const rules: PendingPartRule[] = [];
+    for (const doc of results) {
+      if (doc.effective_on <= afterDate) return degraded;
+      rules.push({
+        documentNumber: doc.document_number,
+        citation: nonBlank(doc.citation),
+        effectiveOn: doc.effective_on,
+        title: doc.title?.trim() || '(untitled)',
+      });
+    }
+    rules.sort(
+      (a, b) =>
+        a.effectiveOn.localeCompare(b.effectiveOn) ||
+        documentNumberOrder(a.documentNumber, b.documentNumber),
+    );
+
+    const notice =
+      totalCount > PENDING_RULES_MAX_PER_PAGE
+        ? `Showing the first ${rules.length} of ${totalCount.toLocaleString('en-US')} published final rules on ${title} CFR ${part} taking effect after ${afterDate}; call regulations_search_rules with type ["RULE"], cfr_title ${title}, cfr_part "${part}", and effective_after "${nextDay}" for the complete list.`
+        : undefined;
+    const result: PendingPartRulesResult = {
+      rules,
+      totalCount,
+      degraded: false,
+      ...(notice && { notice }),
+    };
+
+    this.pendingRulesCache.set(key, {
+      result: structuredClone(result),
+      expiresAt: Date.now() + PENDING_RULES_TTL_MS,
+    });
+    for (const oldest of this.pendingRulesCache.keys()) {
+      if (this.pendingRulesCache.size <= PENDING_RULES_CACHE_ENTRIES) break;
+      this.pendingRulesCache.delete(oldest);
+    }
+    return result;
   }
 
   /** Fetch + parse JSON with retry; HTML error pages become transient errors. */
@@ -1011,6 +985,28 @@ function documentClass(doc: RawFrDocument): FrDocumentClass {
   };
 }
 
+/** Preserve the API URL even if its final segment isn't a usable FR number. */
+function documentLink(url: string): FrDocumentLink {
+  const number = URL.parse(url)
+    ?.pathname.split('/')
+    .at(-1)
+    ?.replace(/\.json$/, '');
+  return {
+    url,
+    documentNumber:
+      number && FR_DOCUMENT_NUMBER_PATTERN.test(number) ? normalizeFrDocumentNumber(number) : null,
+  };
+}
+
+/** An omitted list leaves coverage unknown. An empty list means FR lists no corrections. */
+function documentTreatment(doc: RawFrDocument): FrDocumentTreatment {
+  return {
+    dispositionNotes: nonBlank(doc.disposition_notes),
+    corrections: doc.corrections?.map(documentLink) ?? null,
+    correctionOf: doc.correction_of ? documentLink(doc.correction_of) : null,
+  };
+}
+
 /** `today` is the Eastern date `commentPeriodOpen` is judged against. */
 function normalizeSearchResult(doc: RawFrDocument, today: string): FrSearchResult {
   const commentsCloseOn = doc.comments_close_on ?? null;
@@ -1029,6 +1025,7 @@ function normalizeSearchResult(doc: RawFrDocument, today: string): FrSearchResul
     commentPeriodOpen: commentPeriodOpen(commentsCloseOn, today),
     effectiveOn: doc.effective_on ?? null,
     ...documentClass(doc),
+    ...documentTreatment(doc),
     ...printedPages(doc),
     htmlUrl: doc.html_url ?? '',
   };
@@ -1057,6 +1054,7 @@ function normalizeDocumentDetail(doc: RawFrDocument, today: string): FrDocumentD
     ...printedPages(doc),
     effectiveOn: doc.effective_on ?? null,
     ...documentClass(doc),
+    ...documentTreatment(doc),
     commentsCloseOn,
     commentPeriodOpen: commentPeriodOpen(commentsCloseOn, today),
     agencies: normalizeAgencies(doc.agencies),
@@ -1082,6 +1080,8 @@ function normalizeOpenCommentRule(doc: RawFrDocument): OpenCommentRule {
     agencies: normalizeAgencies(doc.agencies),
     publicationDate: doc.publication_date ?? '',
     commentsCloseOn: doc.comments_close_on ?? '',
+    significant: documentClass(doc).significant,
+    cfrReferences: normalizeCfrReferences(doc.cfr_references),
     docketIds: doc.docket_ids ?? [],
     ...regulationsGovHandles(doc),
   };
@@ -1118,62 +1118,6 @@ function nextCalendarDay(isoDate: string): string | null {
 /** Caller-facing degradation notice when the best-effort pending-rules check fails. */
 function pendingRulesDegradedNotice(title: number, part: string, effectiveAfter: string): string {
   return `Pending Federal Register final rules on ${title} CFR ${part} taking effect on or after ${effectiveAfter} could not be checked: the Federal Register lookup failed. Call regulations_search_rules with type ["RULE"], cfr_title ${title}, cfr_part "${part}", and effective_after "${effectiveAfter}" to check manually.`;
-}
-
-/**
- * Validate a Federal Register `/documents.json` envelope for pending rules.
- * When `count` is 0, the live API omits `results` completely; when `count > 0`,
- * `results` must be an array. Non-object or non-numeric-count bodies degrade.
- */
-function isValidPendingRulesEnvelope(
-  value: unknown,
-): value is { count: number; results?: RawFrDocument[] } {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
-  const { count, results } = record;
-  if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) return false;
-  if (results !== undefined && !Array.isArray(results)) return false;
-  if (count > 0 && !Array.isArray(results)) return false;
-  return true;
-}
-
-/**
- * Wait for a shared in-flight pending-rules promise until it settles or the
- * caller's own signal / request budget fires. Caller aborts reject; budget
- * expiry resolves with `degraded`.
- */
-function awaitWithSignal(
-  work: Promise<PendingPartRulesResult>,
-  callerSignal: AbortSignal,
-  ctx: Context,
-  degraded: PendingPartRulesResult,
-): Promise<PendingPartRulesResult> {
-  if (callerSignal.aborted) {
-    if (ctx.signal.aborted) {
-      return Promise.reject(ctx.signal.reason ?? new DOMException('Aborted', 'AbortError'));
-    }
-    return Promise.resolve(degraded);
-  }
-  return new Promise<PendingPartRulesResult>((resolve, reject) => {
-    const onAbort = () => {
-      if (ctx.signal.aborted) {
-        reject(ctx.signal.reason ?? new DOMException('Aborted', 'AbortError'));
-      } else {
-        resolve(degraded);
-      }
-    };
-    callerSignal.addEventListener('abort', onAbort, { once: true });
-    work.then(
-      (value) => {
-        callerSignal.removeEventListener('abort', onAbort);
-        resolve(value);
-      },
-      (err: unknown) => {
-        callerSignal.removeEventListener('abort', onAbort);
-        reject(err);
-      },
-    );
-  });
 }
 
 // --- Init/accessor pattern ---

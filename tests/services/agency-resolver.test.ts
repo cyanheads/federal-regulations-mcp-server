@@ -27,6 +27,60 @@ afterEach(() => {
 });
 
 describe('Federal Register agency resolver', () => {
+  it('walks nested and overlapping branches once without expanding published searches', async () => {
+    const fetch = vi.fn().mockImplementation(() =>
+      Response.json([
+        {
+          name: 'Justice Department',
+          slug: 'justice-department',
+          short_name: 'DOJ',
+          parent_id: null,
+          child_slugs: ['justice-programs-office'],
+        },
+        {
+          name: 'Justice Programs Office',
+          slug: 'justice-programs-office',
+          short_name: 'OJP',
+          parent_id: 1,
+          child_slugs: ['victims-of-crime-office'],
+        },
+        {
+          name: 'Victims of Crime Office',
+          slug: 'victims-of-crime-office',
+          short_name: null,
+          parent_id: 2,
+          child_slugs: [],
+        },
+      ]),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const agencies = resolver();
+    const inspection = await agencies.resolveForInspection(
+      ['DOJ', 'OJP', 'Justice Department'],
+      createMockContext(),
+    );
+    expect(inspection?.slugs).toEqual(
+      new Set(['justice-department', 'justice-programs-office', 'victims-of-crime-office']),
+    );
+    expect(
+      (await agencies.resolveForInspection(['justice-department'], createMockContext()))?.slugs,
+    ).toEqual(
+      new Set(['justice-department', 'justice-programs-office', 'victims-of-crime-office']),
+    );
+    expect((await agencies.resolve(['DOJ', 'unknown'], createMockContext())).agencies).toEqual([
+      'justice-department',
+      'unknown',
+    ]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves hierarchy coverage unknown if a reachable agency lacks a child list', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(catalog)));
+    await expect(
+      resolver().resolveForInspection(['DOE'], createMockContext()),
+    ).resolves.toBeUndefined();
+  });
+
   it('matches slugs before names before acronyms, then keeps unknowns verbatim', async () => {
     const fetch = vi.fn().mockImplementation(() => Response.json(catalog));
     vi.stubGlobal('fetch', fetch);

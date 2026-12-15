@@ -102,6 +102,7 @@ export interface RawCommentAttributes {
   duplicateComments?: number | null;
   firstName?: string | null;
   highlightedContent?: string | null;
+  lastModifiedDate?: string | null;
   lastName?: string | null;
   objectId?: string | null;
   organization?: string | null;
@@ -188,6 +189,9 @@ export interface CommentSummary {
 /** Normalized comment list. */
 export interface CommentListResult {
   comments: CommentSummary[];
+  nextCursor?: string;
+  /** The entire upstream window landed in one modification second. */
+  stalled?: boolean;
   totalCount: number;
 }
 

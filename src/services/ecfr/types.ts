@@ -28,26 +28,17 @@ export interface RawEcfrTitle {
 export interface EcfrStructureNode {
   /**
    * The appendix identifier to pass back as `regulations_get_cfr_section`'s
-   * `appendix` input; null on every other node type.
+   * `appendix` input, or null when absent or on another node type.
    */
   appendix: string | null;
   cfrCite: string | null;
-  /**
-   * On a part listed by a division filter, the label of the chapter it sits
-   * under ("Chapter XVII—Occupational Safety and Health Administration,
-   * Department of Labor"); null when the part sits directly under a subtitle
-   * or title, and on every non-part node.
-   */
+  /** Enclosing chapter label in a division listing, otherwise null. */
   chapter: string | null;
   description: string | null;
   identifier: string;
   label: string;
   reserved: boolean;
-  /**
-   * On a part listed by a division filter, the label of the subchapter it sits
-   * under ("Subchapter D—Water Programs"); null when no subchapter encloses it,
-   * and on every non-part node.
-   */
+  /** Enclosing subchapter label in a division listing, otherwise null. */
   subchapter: string | null;
   /**
    * On a node listed from inside a part, the heading of the subject group it
@@ -60,16 +51,12 @@ export interface EcfrStructureNode {
    * every node listed above a part.
    */
   subpart: string | null;
-  /**
-   * On a part listed by a division filter, the label of the subtitle it sits
-   * under ("Subtitle B—Regulations Relating to Labor"); null when the title has
-   * no subtitles, and on every non-part node.
-   */
+  /** Enclosing subtitle label in a division listing, otherwise null. */
   subtitle: string | null;
   type: string;
 }
 
-/** Optional division filters narrowing a title's structure walk to matching parts. */
+/** Filters on the divisions enclosing parts and appendices outside parts. */
 export interface EcfrDivisionFilter {
   chapter?: string | undefined;
   subchapter?: string | undefined;
@@ -83,10 +70,10 @@ export interface EcfrAvailableDivisions {
   subtitles: string[];
 }
 
-/** Parts matching a division filter, plus match status and available identifiers for notices. */
-export interface EcfrDivisionPartsResult {
+/** Matching parts and appendices, plus match status and available identifiers for notices. */
+export interface EcfrDivisionResult {
   availableDivisions: EcfrAvailableDivisions;
-  /** True when at least one division in the tree matched the filter, even if it holds no parts. */
+  /** True when at least one division matched, even if it holds no parts or appendices. */
   matched: boolean;
   nodes: EcfrStructureNode[];
 }
@@ -265,7 +252,8 @@ export interface EcfrVersion {
   heading: string;
   identifier: string;
   issueDate: string;
-  part: string;
+  /** Null for an appendix outside any part. */
+  part: string | null;
   /** True on the row that removed the node; reading at its `date` finds nothing. */
   removed: boolean;
   /** Subpart identifier ("G"); null when the node sits in none. */
@@ -292,9 +280,8 @@ export interface EcfrVersionPage {
 }
 
 /**
- * Raw versions row. Every field but `subpart` is present on every row sampled
- * (4,790 across five parts and three titles). `amendment_date` repeats `date` on
- * all of them, so it is not read.
+ * Raw versions row. Title-wide listings include appendices with no enclosing
+ * part. `amendment_date` repeats `date`.
  */
 export interface RawEcfrVersion {
   amendment_date: string;
@@ -302,7 +289,7 @@ export interface RawEcfrVersion {
   identifier: string;
   issue_date: string;
   name: string;
-  part: string;
+  part: string | null;
   removed: boolean;
   subpart: string | null;
   substantive: boolean;
@@ -343,7 +330,8 @@ export interface EcfrSearchHit {
   excerpt: string;
   heading: string;
   hierarchyPath: string;
-  part: string;
+  /** Null for an appendix outside any part. Mirror hits always have a part. */
+  part: string | null;
   section: string | null;
   title: number;
 }

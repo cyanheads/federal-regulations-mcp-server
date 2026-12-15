@@ -18,11 +18,11 @@ import type { OpenCommentType } from '@/services/federal-register/types.js';
 import { getRegulationsGovService } from '@/services/regulations-gov/regulations-gov-service.js';
 import { agencyNotice } from './agency-notice.js';
 import { isoDate } from './date-input.js';
-import { escapePipes, formatAgencies } from './format-utils.js';
+import { escapePipes, formatAgencies, formatCount, formatSignificant } from './format-utils.js';
 import { clampSize, perPageInput, type SizeLimit } from './size-limit.js';
 
 /** per_page bounds; pages are cut locally from the fetched window. */
-const PER_PAGE: SizeLimit = { name: 'per_page', min: 1, max: 100, default: 20 };
+const PER_PAGE: SizeLimit = { name: 'per_page', min: 1, max: 1500, default: 20 };
 
 /** The most documents the Federal Register serves for one query. */
 const FR_ITEM_LIMIT = 10_000;
@@ -41,14 +41,14 @@ function daysBetween(asOf: string, close: string): number {
 export const listOpenCommentsTool = tool('regulations_list_open_comments', {
   title: 'regulations_list_open_comments',
   description:
-    'List Federal Register documents currently open for public comment, sorted by closing date (soonest first) across the whole open window, filterable by document type, agency slug, and topic. "What can I still weigh in on?" Covers proposed rules and the final rules that take comment (direct final and interim final rules) by default; add NOTICE for the much larger set of notices with comment periods. Runs on the Federal Register\'s open-comment window and needs no key: each row carries its Regulations.gov docket and document IDs, comment count, and comment URL from the Federal Register document\'s embedded Regulations.gov info. Open one row with regulations_get_document for the full document, or pull the comments with regulations_find_comments (which, like regulations_get_docket, needs REGULATIONS_GOV_API_KEY).',
+    'List Federal Register documents open for public comment, soonest deadline first across the whole fetched window. Filter by document type, agency slug, topic, closing date or EO 12866 significance. Defaults to proposed rules and final rules that take comment (including direct final and interim final rules). Add NOTICE for the much larger set of notices with comment periods. Each row includes significance, affected CFR parts and any Regulations.gov docket and document IDs, comment count and comment URL embedded in the Federal Register record. No key required. Open a document with regulations_get_document or read comments with regulations_find_comments (which, like regulations_get_docket, needs REGULATIONS_GOV_API_KEY).',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     query: z
       .string()
       .optional()
       .describe(
-        'Full-text filter across open documents. Omit to list every document currently open for comment.',
+        'Full-text filter across open documents. Omit to apply only the other filters, including the default document types.',
       ),
     type: z
       .array(z.enum(['PRORULE', 'RULE', 'NOTICE']))
@@ -61,6 +61,12 @@ export const listOpenCommentsTool = tool('regulations_list_open_comments', {
       .optional()
       .describe(
         'Federal Register agency slugs such as "environmental-protection-agency". By default, exact catalog names and acronyms such as "EPA" also resolve case-insensitively. A shared acronym resolves only when it has a sole top-level match. If a value fails, use agencies[].slug from a result. One unrecognized value fails the whole request.',
+      ),
+    significant: z
+      .boolean()
+      .optional()
+      .describe(
+        'Pass true for documents flagged significant under EO 12866 or false for those flagged not significant. Omit to include rules and notices with no determination. The notice counts these exclusions in the fetched window.',
       ),
     closing_before: z
       .union([z.literal(''), isoDate()])
@@ -120,6 +126,22 @@ export const listOpenCommentsTool = tool('regulations_list_open_comments', {
               )
               .describe('Issuing agencies.'),
             publicationDate: z.string().describe('Publication date (ISO 8601).'),
+            significant: z
+              .boolean()
+              .nullable()
+              .describe(
+                'Whether the Federal Register flags the document significant under EO 12866. A rule or notice with no recorded determination has null.',
+              ),
+            cfrReferences: z
+              .array(
+                z
+                  .object({
+                    title: z.number().describe('CFR title number.'),
+                    part: z.string().describe('CFR part.'),
+                  })
+                  .describe('One affected CFR part.'),
+              )
+              .describe('Affected CFR parts, empty when none are listed.'),
             commentsCloseOn: z
               .string()
               .describe('Last day of the comment period (ISO 8601), inclusive, in Eastern time.'),
@@ -137,7 +159,7 @@ export const listOpenCommentsTool = tool('regulations_list_open_comments', {
               .string()
               .nullable()
               .describe(
-                "Regulations.gov docket ID — chains into regulations_get_docket / regulations_find_comments(docket_id). Null when the document is not on Regulations.gov. An <AGENCY>_FRDOC_0001 docket (EPA_FRDOC_0001 holds 3,451 documents) is Regulations.gov's catch-all for Federal Register documents outside a rulemaking docket, so this document's comments come from regulationsGovDocumentId instead.",
+                "Regulations.gov docket ID — chains into regulations_get_docket / regulations_find_comments(docket_id). Null when the Federal Register supplies no ID. An <AGENCY>_FRDOC_0001 docket (EPA_FRDOC_0001 holds thousands of documents) is Regulations.gov's catch-all for Federal Register documents outside a rulemaking docket, so use regulationsGovDocumentId for this document's comments instead.",
               ),
             regulationsGovDocumentId: z
               .string()
@@ -149,7 +171,7 @@ export const listOpenCommentsTool = tool('regulations_list_open_comments', {
               .number()
               .nullable()
               .describe(
-                'Comments Regulations.gov received on this document, as the Federal Register reports it; null when not on Regulations.gov. Can exceed the comment records regulations_find_comments lists.',
+                'Comments Regulations.gov received on this document, or null when the Federal Register supplies no count. Can exceed the comment records regulations_find_comments lists.',
               ),
             commentUrl: z
               .string()
@@ -177,7 +199,7 @@ export const listOpenCommentsTool = tool('regulations_list_open_comments', {
       .boolean()
       .optional()
       .describe(
-        'True when the Federal Register reported its 10,000-document maximum, so the window holds only the 10,000 most recently published matches.',
+        'True when the Federal Register reported its limit of 10,000 most recently published matches before local significance filtering.',
       ),
     shown: z.number().optional().describe('Documents returned on this page.'),
     cap: z.number().optional().describe('The Federal Register document limit that was reached.'),
@@ -185,7 +207,7 @@ export const listOpenCommentsTool = tool('regulations_list_open_comments', {
       .string()
       .optional()
       .describe(
-        'Agency filter rewrites and guidance when per_page was above its ceiling, nothing matched, the page is past the end, or the window was truncated.',
+        'Agency filter rewrites, exclusions for missing significance determinations and guidance when per_page was above its ceiling, nothing matched, the page is past the end, or the window was truncated.',
       ),
   },
   enrichmentTrailer: {
@@ -224,6 +246,7 @@ export const listOpenCommentsTool = tool('regulations_list_open_comments', {
         query: input.query || undefined,
         agencies: input.agencies?.length ? input.agencies : undefined,
         closingBefore: input.closing_before || undefined,
+        significant: input.significant,
         types,
       },
       asOf,
@@ -245,18 +268,24 @@ export const listOpenCommentsTool = tool('regulations_list_open_comments', {
     // One notice: enrich.truncated() rewrites `notice`, so every source is
     // composed here and written once.
     const notices: string[] = size.notice ? [size.notice] : [];
+    if (window.undeterminedCount !== undefined) {
+      const n = window.undeterminedCount;
+      notices.push(
+        `The significant filter excluded ${formatCount(n)} open document${n === 1 ? '' : 's'} with no significance determination in the fetched window.`,
+      );
+    }
     if (totalCount === 0) {
       notices.push(
-        `No documents are open for comment matching the filters. Drop the query, agency, or closing_before filter${types.includes('NOTICE') ? '' : ', or add NOTICE to type'}.`,
+        `No documents are open for comment matching the filters in the fetched window. Drop ${input.significant === undefined ? '' : 'significant, '}query, agencies, or closing_before${types.includes('NOTICE') ? '' : ', or add NOTICE to type'}.`,
       );
     } else if (page.length === 0) {
       notices.push(
-        `Page ${input.page} is past the end: ${totalCount} documents are open, so the last page is ${totalPages} at per_page ${perPage}.`,
+        `Page ${input.page} is past the end: ${totalCount} ${totalCount === 1 ? 'document is' : 'documents are'} open, so the last page is ${totalPages} at per_page ${perPage}.`,
       );
     }
     if (window.truncated) {
       notices.push(
-        `The Federal Register returned its ${FR_ITEM_LIMIT.toLocaleString('en-US')}-document maximum, so this window holds only the ${FR_ITEM_LIMIT.toLocaleString('en-US')} most recently published matches, sorted by closing date — documents closing sooner may be missing. Narrow by type, agency, query, or closing_before.`,
+        `The Federal Register returned its ${formatCount(FR_ITEM_LIMIT)}-document maximum before local filtering. Only the most recently published documents were fetched, so earlier deadlines may be missing. Narrow by type, agencies, query, or closing_before.`,
       );
     }
     const rewriteNotice = agencyNotice(
@@ -285,9 +314,9 @@ export const listOpenCommentsTool = tool('regulations_list_open_comments', {
       '',
     ];
     lines.push(
-      '| Title | Type | Agency | Published | Closes | Days Left | Comments | Docket | Regulations.gov |',
+      '| Title | Type | Agency | Published | Closes | Days Left | Comments | Docket | Regulations.gov | Significance | Affected CFR parts |',
     );
-    lines.push('|---|---|---|---|---|---|---|---|---|');
+    lines.push('|---|---|---|---|---|---|---|---|---|---|---|');
     for (const r of result.results) {
       // `; ` because one docket ID can itself carry commas ("FAR Case 2026-003, Docket No. …").
       const docket = r.docketIds.length ? r.docketIds.join('; ') : '—';
@@ -299,8 +328,10 @@ export const listOpenCommentsTool = tool('regulations_list_open_comments', {
       const commentLink = r.commentUrl
         ? ` · comment at ${markdownLink(r.commentUrl, r.commentUrl)}`
         : '';
+      const significance = formatSignificant(r.significant) ?? 'no determination';
+      const parts = r.cfrReferences.map((c) => `${c.title} CFR ${c.part}`).join(', ');
       lines.push(
-        `| ${escapePipes(r.title)} [FR ${r.documentNumber}] | ${r.type} | ${escapePipes(formatAgencies(r.agencies))} | ${r.publicationDate} | ${r.commentsCloseOn} | ${r.daysRemaining} | ${count} | ${escapePipes(docket)} | ${escapePipes(regulationsGov.join(' · ') || '—')}${commentLink} |`,
+        `| ${escapePipes(r.title)} [FR ${r.documentNumber}] | ${r.type} | ${escapePipes(formatAgencies(r.agencies))} | ${r.publicationDate} | ${r.commentsCloseOn} | ${r.daysRemaining} | ${count} | ${escapePipes(docket)} | ${escapePipes(regulationsGov.join(' · ') || '—')}${commentLink} | ${significance} | ${escapePipes(parts || '—')} |`,
       );
     }
     return [{ type: 'text', text: lines.join('\n') }];

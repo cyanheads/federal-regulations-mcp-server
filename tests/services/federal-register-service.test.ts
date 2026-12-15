@@ -84,6 +84,43 @@ describe('FederalRegisterService', () => {
     vi.unstubAllEnvs();
   });
 
+  it('keeps all correction URLs and derives only followable FR numbers', async () => {
+    const base = 'https://www.federalregister.gov/api/v1/documents/';
+    const numbers = [
+      'C1-2026-23530',
+      'C2-2026-23530',
+      '94-31556-2',
+      'E9-25990',
+      'X94-100621',
+      '98-1572',
+    ];
+    const links = [
+      ...numbers.map((documentNumber) => ({ documentNumber, url: base + documentNumber })),
+      { documentNumber: 'C1-2009-30484', url: `${base}c1-2009-30484.json?x=1` },
+      { documentNumber: null, url: `${base}unrecognized` },
+      { documentNumber: null, url: 'unparseable' },
+    ];
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        corrections: links.map(({ url }) => url),
+        correction_of: `${base}E9-25990`,
+      }),
+    );
+    const detail = await service.getDocument('2026-23530', undefined, createMockContext());
+    expect(detail).toMatchObject({
+      dispositionNotes: null,
+      corrections: links,
+      correctionOf: { documentNumber: 'E9-25990', url: `${base}E9-25990` },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fetchMock.mockResolvedValueOnce(jsonResponse({}));
+    expect(await service.getDocument('98-1572', undefined, createMockContext())).toMatchObject({
+      dispositionNotes: null,
+      corrections: null,
+      correctionOf: null,
+    });
+  });
+
   it('normalizes a search response and surfaces cross-source handles', async () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse({
@@ -1023,6 +1060,37 @@ describe('FederalRegisterService', () => {
     });
   });
 
+  it('propagates caller cancellation before fetching the open-comment window', async () => {
+    const caller = new AbortController();
+    const cause = new Error('stop before listing');
+    caller.abort(cause);
+    await expect(
+      service.listOpenComments(
+        { ...openParams, significant: false },
+        '2026-09-22',
+        createMockContext({ signal: caller.signal }),
+      ),
+    ).rejects.toBe(cause);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('stops before requesting page two if the caller cancels while reading page one', async () => {
+    const caller = new AbortController();
+    const cause = new Error('stop before next page');
+    fetchMock.mockImplementationOnce(async () => {
+      caller.abort(cause);
+      return jsonResponse({ count: 2_001, results: [] });
+    });
+    await expect(
+      service.listOpenComments(
+        openParams,
+        '2026-09-22',
+        createMockContext({ signal: caller.signal }),
+      ),
+    ).rejects.toBe(cause);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('flags the window truncated at the 10,000-item count', async () => {
     fetchMock.mockImplementation(() =>
       Promise.resolve(jsonResponse({ count: 10_000, results: [] })),
@@ -1088,6 +1156,26 @@ describe('FederalRegisterService', () => {
   });
 
   describe('listPublicInspection (#81)', () => {
+    it('propagates the caller’s reason before catalog or list I/O', async () => {
+      const caller = new AbortController();
+      const fetch = vi.fn();
+      vi.stubGlobal('fetch', fetch);
+      try {
+        const cause = new Error('stop before lookup');
+        caller.abort(cause);
+        await expect(
+          service.listPublicInspection(
+            { agencies: ['FAA'] },
+            createMockContext({ signal: caller.signal }),
+          ),
+        ).rejects.toBe(cause);
+        expect(fetch).not.toHaveBeenCalled();
+        expect(fetchMock).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it('fetches /current.json when date is omitted and trims trailing title whitespace', async () => {
       fetchMock.mockResolvedValueOnce(
         jsonResponse({
@@ -1183,6 +1271,7 @@ describe('FederalRegisterService', () => {
   describe('listPendingPartRules (#85)', () => {
     afterEach(() => {
       vi.useRealTimers();
+      vi.unstubAllGlobals();
     });
 
     it('queries FR with effective_date[gte]=<afterDate + 1 day>, slim fields, and sorts by effectiveOn asc then documentNumber', async () => {
@@ -1330,6 +1419,46 @@ describe('FederalRegisterService', () => {
       ['non-object JSON', () => Promise.resolve(textResponse('"ok"'))],
       ['missing count', () => Promise.resolve(jsonResponse({ results: [] }))],
       ['count > 0 without results array', () => Promise.resolve(jsonResponse({ count: 3 }))],
+      [
+        'positive count with no rows',
+        () => Promise.resolve(jsonResponse({ count: 1, results: [] })),
+      ],
+      ['unreadable rule', () => Promise.resolve(jsonResponse({ count: 1, results: [null] }))],
+      [
+        'effective on the reference date',
+        () =>
+          Promise.resolve(
+            jsonResponse({
+              count: 1,
+              results: [{ document_number: '2026-22888', effective_on: '2026-12-02' }],
+            }),
+          ),
+      ],
+      [
+        'incomplete page',
+        () =>
+          Promise.resolve(
+            jsonResponse({
+              count: 2,
+              results: [{ document_number: '2026-22888', effective_on: '2026-12-03' }],
+            }),
+          ),
+      ],
+      [
+        'missing effective date',
+        () =>
+          Promise.resolve(jsonResponse({ count: 1, results: [{ document_number: '2026-22888' }] })),
+      ],
+      [
+        'malformed document number',
+        () =>
+          Promise.resolve(
+            jsonResponse({
+              count: 1,
+              results: [{ document_number: 123, effective_on: '2027-01-11' }],
+            }),
+          ),
+      ],
     ])(
       'degrades cleanly in 1 attempt with no retries and without caching on %s',
       async (_label, responder) => {
@@ -1361,36 +1490,103 @@ describe('FederalRegisterService', () => {
       },
     );
 
-    it('degrades on per-call timeout (8 s) in one attempt without retries', async () => {
-      vi.useFakeTimers();
-      fetchMock.mockImplementationOnce(
-        (_url: string, _ms: number, _ctx: unknown, init?: { signal?: AbortSignal }) =>
-          new Promise<Response>((_resolve, reject) => {
-            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
-              once: true,
+    it.each(['headers', 'body'])(
+      'bounds the wait for %s to eight seconds in one attempt',
+      async (stage) => {
+        const { fetchWithTimeout } = await vi.importActual<
+          typeof import('@cyanheads/mcp-ts-core/utils')
+        >('@cyanheads/mcp-ts-core/utils');
+        vi.useFakeTimers();
+        fetchMock.mockImplementationOnce(fetchWithTimeout);
+        const upstream = vi.fn((_url: string, { signal }: { signal: AbortSignal }) => {
+          if (stage === 'headers') {
+            return new Promise<Response>((_resolve, reject) => {
+              signal.addEventListener('abort', () => reject(signal.reason), { once: true });
             });
-          }),
-      );
+          }
+          return Promise.resolve(
+            new Response(
+              new ReadableStream({
+                start(controller) {
+                  controller.enqueue(new TextEncoder().encode('{"count":'));
+                  signal.addEventListener('abort', () => controller.error(signal.reason), {
+                    once: true,
+                  });
+                },
+              }),
+            ),
+          );
+        });
+        vi.stubGlobal('fetch', upstream);
 
-      const pending = service.listPendingPartRules(40, '721', '2026-12-02', createMockContext());
-      await vi.advanceTimersByTimeAsync(8_500);
-      const res = await pending;
-      expect(res.degraded).toBe(true);
-      expect(res.rules).toEqual([]);
-      expect(res.notice).toMatch(/could not be checked/i);
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-    });
+        const pending = service.listPendingPartRules(40, '721', '2026-12-02', createMockContext());
+        await vi.advanceTimersByTimeAsync(7_999);
+        const signal = upstream.mock.calls[0]![1].signal;
+        expect(signal.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(signal.aborted).toBe(true);
+        const res = await pending;
+        expect(res.degraded).toBe(true);
+        expect(res.rules).toEqual([]);
+        expect(res.notice).toMatch(/could not be checked/i);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(upstream).toHaveBeenCalledTimes(1);
+        fetchMock.mockResolvedValueOnce(jsonResponse({ count: 0 }));
+        const fresh = await service.listPendingPartRules(
+          40,
+          '721',
+          '2026-12-02',
+          createMockContext(),
+        );
+        expect(fresh.degraded).toBe(false);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      },
+    );
 
     it('degrades without fetching when the request budget is already spent', async () => {
       vi.useFakeTimers();
       const ctx = createMockContext();
-      const budget = requestBudget(ctx);
+      requestBudget(ctx);
       await vi.advanceTimersByTimeAsync(REQUEST_BUDGET_MS + 10);
 
-      const res = await service.listPendingPartRules(40, '721', '2026-12-02', ctx, budget);
+      const res = await service.listPendingPartRules(40, '721', '2026-12-02', ctx);
       expect(res.degraded).toBe(true);
       expect(res.rules).toEqual([]);
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('does not cache a late response after the caller cancels', async () => {
+      const late = Promise.withResolvers<Response>();
+      fetchMock.mockReturnValueOnce(late.promise).mockResolvedValueOnce(jsonResponse({ count: 0 }));
+      const controller = new AbortController();
+      const pending = service.listPendingPartRules(
+        40,
+        '721',
+        '2026-12-02',
+        createMockContext({ signal: controller.signal }),
+      );
+      controller.abort('cancelled');
+      late.resolve(jsonResponse({ count: 0 }));
+      await expect(pending).rejects.toBe('cancelled');
+      await service.listPendingPartRules(40, '721', '2026-12-02', createMockContext());
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps caller changes to both fresh and cached rules out of later reads', async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({
+          count: 1,
+          results: [{ document_number: '2026-21051', effective_on: '2026-12-14', title: 'Rule A' }],
+        }),
+      );
+      const read = () => service.listPendingPartRules(40, '721', '2026-12-02', createMockContext());
+      const fresh = await read();
+      fresh.rules[0]!.title = 'Changed locally';
+      const warm = await read();
+      expect(warm.rules[0]!.title).toBe('Rule A');
+      warm.rules.pop();
+      expect((await read()).rules.map((row) => row.documentNumber)).toEqual(['2026-21051']);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
     it('caches successful results per (title, part, afterDate), honors TTL, and evicts oldest past cap', async () => {
@@ -1436,17 +1632,16 @@ describe('FederalRegisterService', () => {
       expect(fetchMock).toHaveBeenCalledTimes(66);
     });
 
-    it('propagates caller abort while isolating a shared in-flight load for other concurrent callers', async () => {
-      let resolveFetch!: (res: Response) => void;
-      let capturedSignal: AbortSignal | undefined;
-      fetchMock.mockImplementationOnce(
-        (_url: string, _ms: number, _ctx: unknown, init?: { signal?: AbortSignal }) => {
-          capturedSignal = init?.signal;
-          return new Promise<Response>((resolve) => {
-            resolveFetch = resolve;
-          });
-        },
-      );
+    it('aborts only the cancelling caller’s request on concurrent misses for one part', async () => {
+      const second = Promise.withResolvers<Response>();
+      fetchMock
+        .mockImplementationOnce(
+          (_url: string, _ms: number, _ctx: unknown, { signal }: { signal: AbortSignal }) =>
+            new Promise<Response>((_resolve, reject) => {
+              signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            }),
+        )
+        .mockReturnValueOnce(second.promise);
 
       const ctrlA = new AbortController();
       const ctrlB = new AbortController();
@@ -1463,16 +1658,14 @@ describe('FederalRegisterService', () => {
         createMockContext({ signal: ctrlB.signal }),
       );
 
-      // Both callers share one upstream request
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-
-      // Caller A cancels: rejects A, does NOT abort the shared fetch for B
       ctrlA.abort('caller A cancelled');
       await expect(callA).rejects.toBe('caller A cancelled');
-      expect(capturedSignal?.aborted).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[0]![3].signal.reason).toBe('caller A cancelled');
+      expect(fetchMock.mock.calls[1]![3].signal.aborted).toBe(false);
 
       // Upstream completes: Caller B gets the real rules and populates cache
-      resolveFetch(
+      second.resolve(
         jsonResponse({
           count: 1,
           results: [
@@ -1492,7 +1685,7 @@ describe('FederalRegisterService', () => {
       // Subsequent call hits cache populated by B
       const resC = await service.listPendingPartRules(40, '721', '2026-12-02', createMockContext());
       expect(resC.rules.map((r) => r.documentNumber)).toEqual(['2026-21051']);
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
     it('aborts the underlying fetch when the sole caller cancels mid-flight', async () => {
@@ -1520,14 +1713,13 @@ describe('FederalRegisterService', () => {
       expect(capturedSignal?.aborted).toBe(true);
     });
 
-    it('evicts an aborted sole-waiter entry immediately so the next caller fetches fresh', async () => {
+    it('serves the next caller while an aborted request is still tearing down', async () => {
       let rejectFirst!: (reason: unknown) => void;
       fetchMock
         .mockImplementationOnce(
           () =>
             new Promise<Response>((_resolve, reject) => {
-              // Simulate real HTTP teardown: the underlying socket rejection
-              // arrives on a later turn after entry.controller.abort().
+              // Socket teardown can finish after the next request starts.
               rejectFirst = reject;
             }),
         )
@@ -1553,10 +1745,6 @@ describe('FederalRegisterService', () => {
         createMockContext({ signal: ctrl.signal }),
       );
       ctrl.abort('solo cancel');
-      await expect(first).rejects.toBe('solo cancel');
-
-      // Start the next caller BEFORE the first fetch's underlying rejection
-      // finishes tearing down — it must not attach to the aborted entry.
       const secondPromise = service.listPendingPartRules(
         40,
         '721',
@@ -1564,6 +1752,7 @@ describe('FederalRegisterService', () => {
         createMockContext(),
       );
       rejectFirst(new DOMException('aborted', 'AbortError'));
+      await expect(first).rejects.toBe('solo cancel');
       const second = await secondPromise;
       expect(second.degraded).toBe(false);
       expect(second.rules.map((r) => r.documentNumber)).toEqual(['2026-22888']);

@@ -125,6 +125,14 @@ describe('upstream text in tool Markdown', () => {
       effectiveOn: null,
       significant: null,
       presidential,
+      dispositionNotes: upstream,
+      corrections: [
+        {
+          url: 'https://www.federalregister.gov/api/v1/documents/C1-2025-02345',
+          documentNumber: 'C1-2025-02345',
+        },
+      ],
+      correctionOf: null,
       htmlUrl: 'https://www.federalregister.gov/d/2025-02345',
     };
     const search = searchRulesTool.format!({ results: [row] })
@@ -144,6 +152,10 @@ describe('upstream text in tool Markdown', () => {
       .join('');
     for (const text of [search, detail]) {
       expect(markdownText(text)).toContain(line);
+      expect(markdownText(text)).toContain(`Disposition: ${upstream}`);
+      expect(parser.render(text)).toContain(
+        'href="https://www.federalregister.gov/api/v1/documents/C1-2025-02345"',
+      );
       expect(parser.render(text)).not.toContain('<b>tag</b>');
       expect(parser.render(text)).not.toContain('href="https://example.com"');
     }

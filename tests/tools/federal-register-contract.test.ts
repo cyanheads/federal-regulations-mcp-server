@@ -13,6 +13,7 @@ import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
 import { createFetchMock, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handlerContext } from '../helpers/handler-context.js';
+import { markdownText } from '../helpers/markdown-text.js';
 
 const { initFederalRegisterService } = await import(
   '@/services/federal-register/federal-register-service.js'
@@ -410,6 +411,98 @@ describe('regulations_list_open_comments', () => {
 });
 
 describe('regulations_get_document and its resource', () => {
+  it('preserves a document ID even when the Federal Register supplies no docket ID', async () => {
+    http.route({
+      match: /documents\/2026-18560\.json/,
+      respond: () =>
+        Response.json({
+          ...openProposal,
+          regulations_dot_gov_info: { document_id: 'DOT-OST-2026-0001-0001' },
+        }),
+    });
+    const result = await runToolContract(getDocumentTool, { document_number: '2026-18560' });
+    expect(result.structuredContent).toMatchObject({
+      regulationsGovDocumentId: 'DOT-OST-2026-0001-0001',
+      docketId: null,
+      commentCount: null,
+    });
+    expect(text(result)).toContain('DOT-OST-2026-0001-0001');
+    expect(text(result)).not.toContain('not on Regulations.gov');
+  });
+
+  it('reports only what FR supplies for 05-23745, indexed separately as FDA-1994-F-0027-0001', async () => {
+    http.route({
+      match: /documents\/05-23745\.json/,
+      respond: () => Response.json({ document_number: '05-23745', regulations_dot_gov_info: null }),
+    });
+    const result = await runToolContract(getDocumentTool, { document_number: '05-23745' });
+    expect(result.structuredContent).toMatchObject({ docketId: null, commentCount: null });
+    expect(text(result)).toContain('docket ID:** not supplied by the Federal Register');
+  });
+
+  const base = 'https://www.federalregister.gov/api/v1/documents/';
+  const original = { documentNumber: '2026-23530', url: `${base}2026-23530` };
+  const correction = { documentNumber: 'C1-2026-23530', url: `${base}C1-2026-23530` };
+  const second = { documentNumber: 'C2-2026-23530', url: `${base}C2-2026-23530` };
+  const notes = 'See: EO 12250\r\nRevoked by: EO 14148, January 20, 2025';
+  it.each([
+    { number: '2023-24283', dispositionNotes: notes, corrections: [], correctionOf: null },
+    { number: '2026-23530', dispositionNotes: null, corrections: [correction], correctionOf: null },
+    { number: 'C1-2026-23530', dispositionNotes: null, corrections: [], correctionOf: original },
+    {
+      number: '2026-23530',
+      dispositionNotes: null,
+      corrections: [correction, second],
+      correctionOf: null,
+    },
+  ])(
+    'exposes disposition and correction records on every view of $number',
+    async ({ number, dispositionNotes, corrections, correctionOf }) => {
+      const raw = {
+        document_number: number,
+        disposition_notes: dispositionNotes,
+        corrections: corrections.map((link) => link.url),
+        correction_of: correctionOf?.url ?? null,
+      };
+      http.route({
+        match: /documents\.json/,
+        respond: () => Response.json({ count: 1, results: [raw] }),
+      });
+      http.route({ match: /documents\//, respond: () => Response.json(raw) });
+      const search = await runToolContract(searchRulesTool, {});
+      const detail = await runToolContract(getDocumentTool, { document_number: number });
+      const resource = await documentResource.handler(
+        { documentNumber: number },
+        handlerContext(documentResource),
+      );
+      expect(http.calls).toHaveLength(3);
+      for (const { request } of http.calls) {
+        expect(new URL(request.url).searchParams.getAll('fields[]')).toEqual(
+          expect.arrayContaining(['disposition_notes', 'corrections', 'correction_of']),
+        );
+      }
+      const expected = { dispositionNotes, corrections, correctionOf };
+      expect(search.structuredContent).toMatchObject({ results: [expected] });
+      expect(detail.structuredContent).toMatchObject(expected);
+      expect(resource).toMatchObject(expected);
+      for (const rendered of [text(search), text(detail)]) {
+        if (dispositionNotes) {
+          expect(markdownText(rendered)).toContain(notes);
+        } else {
+          expect(rendered).not.toMatch(/revoked|in force/i);
+        }
+        if (!corrections.length) expect(rendered).toContain('Corrections: none listed');
+        for (const link of correctionOf ? [correctionOf] : corrections) {
+          expect(markdownText(rendered)).toContain(link.documentNumber);
+          expect(rendered).toContain(`](<${link.url}>)`);
+          expect(
+            getDocumentTool.input.safeParse({ document_number: link.documentNumber }).success,
+          ).toBe(true);
+        }
+      }
+    },
+  );
+
   it.each([
     [undefined, null, 'unknown'],
     [0, 0, '0'],

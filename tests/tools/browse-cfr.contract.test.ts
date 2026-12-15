@@ -35,7 +35,12 @@ const { initEcfrService } = await import('@/services/ecfr/ecfr-service.js');
 const { browseCfrTool } = await import('@/mcp-server/tools/definitions/browse-cfr.tool.js');
 
 type RawHit = {
-  hierarchy: { title: string; part: string; section: string | null; appendix: string | null };
+  hierarchy: {
+    title: string;
+    part?: string | null;
+    section: string | null;
+    appendix: string | null;
+  };
   [key: string]: unknown;
 };
 
@@ -184,6 +189,34 @@ afterAll(() => {
 });
 
 describe('characterization: structure mode', () => {
+  it('keeps part appendices out of division listings and uses the requested in-range date', async () => {
+    const result = await runToolContract(browseCfrTool, {
+      mode: 'structure',
+      title: 40,
+      chapter: 'I',
+      date: '2026-09-18',
+    });
+    expect(structured(result).nodes?.map((n) => n.identifier)).toEqual(['50', '141']);
+    expect(structured(result).date).toBe('2026-09-18');
+    expect(text(result)).toContain('as of 2026-09-18');
+    expect(text(result)).not.toContain('Appendix A-1 to Part 50');
+    expect(http.calls[1]?.request.url).toContain('/structure/2026-09-18/title-40.json');
+  });
+
+  it('rejects invalid calendar days and dates beyond a named title’s coverage', async () => {
+    const invalid = await runToolContract(browseCfrTool, { mode: 'structure', date: '2025-02-30' });
+    expect(failure(invalid).data?.reason).toBe('invalid_arguments');
+    expect(http.calls).toHaveLength(0);
+    const future = await runToolContract(browseCfrTool, {
+      mode: 'structure',
+      title: 40,
+      date: '2099-01-01',
+    });
+    expect(failure(future).data?.reason).toBe('date_out_of_range');
+    expect(text(future)).toContain('2026-09-18');
+    expect(http.calls).toHaveLength(1);
+  });
+
   it('lists 40 CFR 50 — no subparts — as its 21 sections and 22 appendices', async () => {
     const result = await runToolContract(browseCfrTool, {
       mode: 'structure',
@@ -243,6 +276,66 @@ describe('characterization: structure mode', () => {
       subjectGroup: null,
     });
   });
+});
+
+describe('structure mode dates the whole index from the titles document', () => {
+  it.each([{}, { date: '' }, { date: '2026-09-18' }])(
+    'returns the index date without a notice for %j',
+    async (input) => {
+      const result = await runToolContract(browseCfrTool, { mode: 'structure', ...input });
+      expect(structured(result).date).toBe('2026-09-18');
+      expect(structured(result).notice).toBeUndefined();
+      expect(text(result)).toContain('as of 2026-09-18');
+      expect(http.calls).toHaveLength(1);
+    },
+  );
+
+  it.each(['2099-01-01', '2010-01-01'])(
+    'explains why %s cannot select a title index',
+    async (date) => {
+      for (const page of [1, 2]) {
+        const result = await runToolContract(browseCfrTool, { mode: 'structure', date, page });
+        const out = structured(result);
+        expect(out.date).toBe('2026-09-18');
+        expect(out.nodes?.map((n) => n.identifier)).toEqual(['7', '14', '40', '42']);
+        expect(out.notice).toContain(date);
+        expect(out.notice).toContain('2026-09-18');
+        expect(out.notice).toMatch(/title.*in-range date/);
+        expect(String(out.notice).includes('complete in one response')).toBe(page === 2);
+        expect(text(result)).toContain('as of 2026-09-18');
+        expect(text(result)).toContain(out.notice);
+      }
+      expect(http.calls.map((c) => new URL(c.request.url).search)).toEqual(['']);
+    },
+  );
+
+  it.each([undefined, '', ' ', '2025-02-30', 123])(
+    'refuses and never caches index date %j',
+    async (date) => {
+      http.reset();
+      let first = true;
+      http.route({
+        match: /versioner\/v1\/titles\.json/,
+        respond: () => {
+          const body = first ? { meta: { date }, titles: [{ number: 1 }] } : TITLES;
+          first = false;
+          return Response.json(body);
+        },
+      });
+      const result = await runToolContract(browseCfrTool, { mode: 'structure' });
+      expect(failure(result).data).toMatchObject({
+        reason: 'upstream_unavailable',
+        recovery: { hint: expect.stringContaining('Retry') },
+      });
+      expect(text(result)).toContain('current index date');
+      expect(text(result)).toContain('Recovery: Retry');
+      expect(http.calls).toHaveLength(1);
+      const recovered = structured(await runToolContract(browseCfrTool, { mode: 'structure' }));
+      expect(recovered.date).toBe('2026-09-18');
+      expect(recovered.nodes?.[0]?.identifier).toBe('7');
+      expect(http.calls).toHaveLength(2);
+    },
+  );
 });
 
 describe('structure mode cites a dotless section inside its part (#59)', () => {
@@ -609,7 +702,7 @@ describe('structure mode with a part lists its sections and appendices', () => {
     for (const [i, p] of pages.slice(0, -1).entries()) {
       expect(p.truncated).toBe(true);
       expect(p.notice).toContain(`page ${i + 2}`);
-      expect(p.notice).not.toMatch(/raise per_page/i);
+      expect(p.notice).toContain('raise per_page (max 2000)');
     }
     expect(pages.at(-1)?.truncated).toBeUndefined();
   });
@@ -853,6 +946,77 @@ async function walkSearch(input: Record<string, unknown>, perPage: number, limit
 }
 
 describe('search mode pages by section and collapses versions', () => {
+  it('reports an incomplete section hit instead of guessing its part', async () => {
+    http.reset();
+    serveEcfr([{ hierarchy: { title: '14', section: '25', appendix: null } }]);
+    const result = await runToolContract(browseCfrTool, { mode: 'search', query: 'traffic' });
+    expect(failure(result).data).toMatchObject({
+      reason: 'upstream_unavailable',
+      recovery: { hint: expect.stringContaining('Retry after a brief wait') },
+    });
+    expect(text(result)).toContain('Retry after a brief wait');
+  });
+
+  it('keeps appendices outside parts, including sparse hits and repeated versions', async () => {
+    http.reset();
+    const appendix = 'Appendix A to Chapter 2';
+    const hierarchy = { title: '48', section: null, appendix };
+    const labels = { chapter: ' Chapter 2' };
+    serveEcfr([
+      { hierarchy: { ...hierarchy, part: null }, hierarchy_headings: labels },
+      { hierarchy, hierarchy_headings: labels },
+      { hierarchy: { ...hierarchy, appendix: 'List of IAAR Forms' } },
+      { hierarchy: { title: '14', part: '241', section: '25', appendix: null } },
+    ]);
+    const result = await runToolContract(browseCfrTool, { mode: 'search', query: 'rules' });
+    expect(structured(result)).toMatchObject({
+      totalCount: 3,
+      results: [
+        {
+          appendix,
+          part: null,
+          hierarchyPath: 'Title 48 › Chapter 2 › Appendix A to Chapter 2',
+          cfrCite: 'Appendix A to Chapter 2, Title 48',
+        },
+        { appendix: 'List of IAAR Forms', part: null, cfrCite: 'List of IAAR Forms, Title 48' },
+        { part: '241', cfrCite: '14 CFR 241 § 25' },
+      ],
+    });
+    const rendered = markdownText(text(result));
+    expect(rendered).toContain('Title 48, no part, appendix Appendix A to Chapter 2');
+    expect(rendered).toContain('Title 48, no part, appendix List of IAAR Forms');
+    expect(rendered).toContain('Title 14, Part 241, § 25');
+  });
+
+  it.each([1, 2])(
+    'pages 2,000 distinct hits at a time with %i version(s) per cite',
+    async (versions) => {
+      http.reset();
+      serveEcfr(versionedCorpus(4_001, versions, 1_000));
+      const cites = [];
+      for (const page of [1, 2, 3, 4]) {
+        const result = await runToolContract(browseCfrTool, {
+          mode: 'search',
+          query: 'standards',
+          per_page: page === 2 ? 2_001 : 2_000,
+          page,
+        });
+        const out = structured(result);
+        expect(out.results).toHaveLength([2_000, 2_000, 1, 0][page - 1]!);
+        expect(Boolean(out.truncated)).toBe(page < 3);
+        if (page === 2) {
+          const clamp = 'Requested per_page 2001; applied per_page 2000';
+          expect(out.notice).toContain(clamp);
+          expect(markdownText(text(result))).toContain(clamp);
+        }
+        if (page >= 3) expect(out).toMatchObject({ countBasis: 'sections', totalCount: 4_001 });
+        cites.push(...(out.results ?? []).map((hit) => hit.cfrCite));
+      }
+      expect(cites).toEqual(Array.from({ length: 4_001 }, (_, i) => `40 CFR 60.${i + 1}`));
+      expect(searchRequests().every((p) => p.get('per_page') === '1000')).toBe(true);
+    },
+  );
+
   it('walks the 151 version hits of a live query as its 95 sections, each once', async () => {
     const pages = await walkSearch({ query: 'lead service line', title: 40 }, 50);
     const cites = pages.flatMap((p) => (p.results ?? []).map((r) => r.cfrCite));
@@ -873,11 +1037,13 @@ describe('search mode pages by section and collapses versions', () => {
   });
 
   it('names the next page and never suggests raising per_page past its maximum', async () => {
+    http.reset();
+    serveEcfr(versionedCorpus(2_001, 1, 2_001));
     const result = await runToolContract(browseCfrTool, {
       mode: 'search',
       query: 'lead service line',
       title: 40,
-      per_page: 50,
+      per_page: 2_000,
     });
     const out = structured(result);
 
@@ -898,7 +1064,7 @@ describe('search mode pages by section and collapses versions', () => {
       }),
     );
     expect(out.notice).toContain('page 2');
-    expect(out.notice).toMatch(/per_page \(max 50\)/);
+    expect(out.notice).toMatch(/per_page \(max 2000\)/);
   });
 
   it('answers a page past the last one with no results and names the last page', async () => {
@@ -971,19 +1137,29 @@ describe('search mode pages by section and collapses versions', () => {
     expect(out.notice).toMatch(/narrow/i);
   });
 
-  it('refuses a page past the 10,000-hit window before asking eCFR', async () => {
-    const result = await runToolContract(browseCfrTool, {
-      mode: 'search',
-      query: 'shall',
-      page: 201,
-      per_page: 50,
-    });
-    const error = failure(result);
+  it.each([
+    [201, 50],
+    [6, 2_000],
+  ])(
+    'refuses page %i at %i past the 10,000-hit window before asking eCFR',
+    async (page, per_page) => {
+      const result = await runToolContract(browseCfrTool, {
+        mode: 'search',
+        query: 'shall',
+        page,
+        per_page,
+      });
+      const error = failure(result);
 
-    expect(error.data).toMatchObject({ reason: 'page_out_of_window' });
-    expect(error.message).toMatch(/10,000/);
-    expect(searchRequests()).toHaveLength(0);
-  });
+      expect(error.data).toMatchObject({ reason: 'page_out_of_window' });
+      expect(error.message).toMatch(/10,000/);
+      expect(text(result)).toContain('Request an earlier page');
+      expect(error.data?.recovery).toMatchObject({
+        hint: expect.stringContaining('Request an earlier page'),
+      });
+      expect(searchRequests()).toHaveLength(0);
+    },
+  );
 
   it('refuses a page the collapsed list cannot reach inside the window, naming the last one', async () => {
     // 12,000 hits of 6,000 sections, two versions apiece side by side: the
@@ -1148,7 +1324,11 @@ describe('versions mode lists the dates a part or section changed (#67)', () => 
       .map((u) => u.searchParams);
   }
 
-  type Version = Record<string, unknown> & { identifier: string; date: string; part: string };
+  type Version = Record<string, unknown> & {
+    identifier: string;
+    date: string;
+    part: string | null;
+  };
   type VersionsOut = Structured & { versions?: Version[]; latestAmendmentDate?: string | null };
 
   async function versions(input: Record<string, unknown>) {
@@ -1170,6 +1350,73 @@ describe('versions mode lists the dates a part or section changed (#67)', () => 
 
   beforeEach(() => {
     serveVersions();
+  });
+
+  it('keeps title-wide versions across the boundary between appendices and sections', async () => {
+    const rows = [
+      row('Appendix A to Chapter 2', '2016-12-22', '2017-01-01', {
+        type: 'appendix',
+        subpart: null,
+      }),
+      row('List of IAAR Forms', '2017-01-01', '2017-01-01', { type: 'appendix', subpart: null }),
+    ].map((entry) => ({ ...entry, part: null, title: '48' }));
+    http.route({
+      match: /versions\/title-48\.json/,
+      respond: () =>
+        Response.json({
+          content_versions: [...rows, row('1.000', '2017-01-01', '2017-01-01', { title: '48' })],
+          meta: { result_count: '3', latest_amendment_date: '2017-01-01' },
+        }),
+    });
+    const { out, text: body } = await versions({ title: 48, changed_since: '2017-01-01' });
+    expect(out).toMatchObject({
+      totalCount: 3,
+      versions: [
+        {
+          identifier: 'Appendix A to Chapter 2',
+          part: null,
+          date: '2016-12-22',
+          issueDate: '2017-01-01',
+          cfrCite: 'Appendix A to Chapter 2, Title 48',
+        },
+        { part: null, cfrCite: 'List of IAAR Forms, Title 48' },
+        { part: '1', cfrCite: '48 CFR 1.000' },
+      ],
+    });
+    expect(body).toContain('read it at 2017-01-01');
+    expect(body).toContain('`Appendix A to Chapter 2`, no part');
+    expect(body).toContain('`List of IAAR Forms`, no part');
+    expect(body).toContain('`1.000`, part 1');
+  });
+
+  it('reports an incomplete section version instead of guessing its part', async () => {
+    http.route({
+      match: /versions\/title-14\.json/,
+      respond: () =>
+        Response.json({
+          content_versions: [{ ...row('25', '2017-01-01', '2017-01-01'), title: '14', part: null }],
+          meta: { result_count: '1' },
+        }),
+    });
+    const result = await runToolContract(browseCfrTool, {
+      mode: 'versions',
+      title: 14,
+      changed_since: '2017-01-01',
+    });
+    expect(failure(result).data).toMatchObject({
+      reason: 'upstream_unavailable',
+      recovery: { hint: expect.stringContaining('Retry after a brief wait') },
+    });
+    expect(text(result)).toContain('Retry after a brief wait');
+  });
+
+  it('clamps wide version pages before calculating the offset', async () => {
+    const { out, text: body } = await versions({ part: '52', per_page: 2_001, page: 2 });
+    expect(out.versions).toHaveLength(345);
+    expect(out.versions?.[0]?.identifier).toBe('52.401');
+    const clamp = 'Requested per_page 2001; applied per_page 2000';
+    expect(out.notice).toContain(clamp);
+    expect(markdownText(body)).toContain(clamp);
   });
 
   it("lists 40 CFR 141.61's seven versions oldest first, with the latest amendment date", async () => {
@@ -1266,7 +1513,7 @@ describe('versions mode lists the dates a part or section changed (#67)', () => 
     const narrow = await versions({ part: '141', per_page: 5 });
     expect(narrow.out.truncated).toBe(true);
     expect(narrow.out.notice).toBe(
-      'Part 141 of title 40 holds 13 versions; this is page 1 of 3. Request page 2 for the next 5, or raise per_page (max 50).',
+      'Part 141 of title 40 holds 13 versions; this is page 1 of 3. Request page 2 for the next 5, or raise per_page (max 2000).',
     );
     expect(narrow.text).toContain('Request page 2 for the next 5');
   });
@@ -1416,7 +1663,7 @@ describe('versions mode lists the dates a part or section changed (#67)', () => 
   });
 });
 
-describe('structure mode division-filtered part listings (#79)', () => {
+describe('structure mode division-filtered listings', () => {
   const DIVISION_TITLES = {
     meta: { date: '2026-12-05' },
     titles: [1, 2, 29, 40, 45, 48].map((number) => ({
@@ -1685,12 +1932,27 @@ describe('structure mode division-filtered part listings (#79)', () => {
           identifier: '2',
           label: ' Chapter 2—Defense Acquisition Regulations System',
           children: [
-            { type: 'part', identifier: '201', label: 'Part 201—FAR System' },
+            {
+              type: 'subchapter',
+              identifier: 'I',
+              label: 'Subchapter I—Supplementary Regulations',
+              children: [
+                { type: 'part', identifier: '270', label: 'Part 270' },
+                {
+                  type: 'part',
+                  identifier: '271-299',
+                  label: 'Parts 271-299 [Reserved]',
+                  reserved: true,
+                },
+              ],
+            },
             {
               type: 'appendix',
               identifier: 'Appendix A to Chapter 2',
               label: 'Appendix A to Chapter 2—ASBCA',
             },
+            { type: 'appendix', identifier: 'Appendixes B-E to Chapter 2', reserved: true },
+            { type: 'appendix', label: 'No identifier' },
           ],
         },
         {
@@ -1895,11 +2157,11 @@ describe('structure mode division-filtered part listings (#79)', () => {
     });
     expect(structured(reserved).nodes).toEqual([]);
     expect(structured(reserved).totalCount).toBe(0);
-    expect(structured(reserved).notice).toMatch(/lists no parts.*reserved/);
-    expect(text(reserved)).toMatch(/lists no parts.*reserved/);
+    expect(structured(reserved).notice).toMatch(/lists no parts or appendices.*reserved/);
+    expect(text(reserved)).toMatch(/lists no parts or appendices.*reserved/);
   });
 
-  it('strips <SOURCE> XML in Title 2 subchapter labels and skips Title 48 chapter-level appendices', async () => {
+  it('strips <SOURCE> XML in Title 2 subchapter labels', async () => {
     const t2 = await runToolContract(browseCfrTool, {
       mode: 'structure',
       title: 2,
@@ -1907,11 +2169,45 @@ describe('structure mode division-filtered part listings (#79)', () => {
     });
     expect(structured(t2).nodes?.[0]?.subchapter).not.toMatch(/<[A-Za-z/]/);
     expect(text(t2)).not.toContain('<SOURCE>');
+  });
 
-    const t48Ch2 = structured(
-      await runToolContract(browseCfrTool, { mode: 'structure', title: 48, chapter: '2' }),
+  it('pages appendices with parts, resetting the subchapter heading at the chapter boundary', async () => {
+    const scope = { mode: 'structure' as const, title: 48, chapter: '2' };
+    const first = await runToolContract(browseCfrTool, { ...scope, per_page: 3 });
+    expect(structured(first)).toMatchObject({ totalCount: 5, shown: 3, truncated: true });
+    expect(structured(first).nodes?.map((n) => n.identifier)).toEqual([
+      '270',
+      '271-299',
+      'Appendix A to Chapter 2',
+    ]);
+    expect(structured(first).notice).toMatch(/5 parts and appendices.*Request page 2/);
+    expect(text(first)).toContain(structured(first).notice);
+    expect(text(first)).toContain(
+      '_Chapter 2—Defense Acquisition Regulations System › Subchapter I—Supplementary Regulations_',
     );
-    expect(t48Ch2.nodes?.map((n) => n.identifier)).toEqual(['201']);
+    expect(text(first)).toContain(
+      '_Chapter 2—Defense Acquisition Regulations System_\n- **appendix**',
+    );
+    expect(text(first)).toContain('appendix: `Appendix A to Chapter 2`');
+
+    const last = await runToolContract(browseCfrTool, { ...scope, per_page: 3, page: 2 });
+    expect(structured(last).nodes).toMatchObject([
+      { appendix: 'Appendixes B-E to Chapter 2', reserved: true, subchapter: null },
+      { appendix: null, cfrCite: null, label: 'No identifier' },
+    ]);
+    expect(structured(last).truncated).toBeUndefined();
+    expect(text(last)).toContain('Appendixes B-E to Chapter 2, Title 48');
+    expect(text(last)).toContain('_(reserved)_');
+    expect(text(last)).toContain('No identifier');
+    const past = await runToolContract(browseCfrTool, { ...scope, per_page: 3, page: 3 });
+    expect(structured(past)).toMatchObject({ totalCount: 5, nodes: [] });
+    expect(structured(past).notice).toContain('5 parts and appendices end on page 2');
+    expect(text(past)).toContain(structured(past).notice);
+
+    const subchapter = await runToolContract(browseCfrTool, { ...scope, subchapter: 'I' });
+    expect(structured(subchapter).nodes?.map((n) => n.identifier)).toEqual(['270', '271-299']);
+    expect(text(subchapter)).not.toContain('Appendix A');
+    expect(structureCallCount()).toBe(1);
   });
 
   it('leaves bare title structure unchanged and rejects invalid division scopes on both surfaces before any request', async () => {
@@ -1937,7 +2233,7 @@ describe('structure mode division-filtered part listings (#79)', () => {
       const err = failure(res);
       expect(err.code).toBe(-32007);
       expect(err.data?.reason).toBe('invalid_division_scope');
-      expect(text(res)).toMatch(/^Recovery: .+$/m);
+      expect(text(res)).toMatch(/^Recovery: .*parts and appendices.+$/m);
     }
     expect(http.calls).toHaveLength(callsBefore);
   });

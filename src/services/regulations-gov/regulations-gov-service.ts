@@ -16,7 +16,7 @@
  * @module services/regulations-gov/regulations-gov-service
  */
 
-import type { Context } from '@cyanheads/mcp-ts-core';
+import { type Context, z } from '@cyanheads/mcp-ts-core';
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
 import {
   internalError,
@@ -38,6 +38,7 @@ import {
   retryTransportOnly,
   runUpstream,
 } from '@/services/upstream-failure.js';
+import { type CommentCursor, cursorUnavailable } from './comment-cursor.js';
 import type {
   Attachment,
   CommentDetailResult,
@@ -70,6 +71,9 @@ const BASE_DELAY_MS = 1500;
  */
 const TIMEOUT_MS = 15_000;
 
+const errorEnvelope = z.object({ errors: z.array(z.unknown()) });
+const errorTitle = z.object({ title: z.string() });
+
 /**
  * Parameters for a docket search (`GET /v4/dockets`). `sort` is omitted so
  * Regulations.gov's relevance ranking stands.
@@ -101,6 +105,7 @@ export interface DocketParams {
  * (`YYYY-MM-DD`; the API answers a datetime with a 400).
  */
 export interface CommentListParams {
+  cursor?: CommentCursor | undefined;
   filter: { commentOnId: string } | { docketId: string };
   page: number;
   perPage: number;
@@ -217,11 +222,13 @@ export class RegulationsGovService {
 
   /** List comments on a document (by object ID) or a docket (by docket ID). */
   async listComments(params: CommentListParams, ctx: Context): Promise<CommentListResult> {
+    const { cursor } = params;
     const search = new URLSearchParams({
       'page[size]': String(params.perPage),
-      'page[number]': String(params.page),
-      sort: '-postedDate',
+      'page[number]': String(cursor?.page ?? params.page),
+      sort: cursor ? 'lastModifiedDate,documentId' : '-postedDate',
     });
+    if (cursor?.since) search.set('filter[lastModifiedDate][ge]', cursor.since);
     if ('commentOnId' in params.filter) {
       search.set('filter[commentOnId]', params.filter.commentOnId);
     } else {
@@ -235,13 +242,17 @@ export class RegulationsGovService {
       url,
       ctx,
       'RegulationsGovService.listComments',
+      cursor,
     );
 
-    const comments: CommentSummary[] = (raw.data ?? [])
-      .map((c) => normalizeCommentSummary(c))
-      .filter((c): c is CommentSummary => c !== null);
+    // Check every cursor row before normalization can discard an absent ID.
+    const { skip, ...progress } = cursor?.advance(raw, params.perPage) ?? { skip: 0 };
+    const rows = raw.data ?? [];
+    const comments: CommentSummary[] = (skip ? rows.slice(skip) : rows)
+      .map(normalizeCommentSummary)
+      .filter((c) => c !== null);
 
-    return { totalCount: raw.meta?.totalElements ?? comments.length, comments };
+    return { totalCount: raw.meta?.totalElements ?? comments.length, comments, ...progress };
   }
 
   /** Fetch one comment's full detail and attachments by comment ID. */
@@ -372,7 +383,12 @@ export class RegulationsGovService {
    * than through `data.retryable` keeps the flag — which is also the caller's own
    * backoff hint — from contradicting the contract the keyed tools declare.
    */
-  private fetchJson<T>(url: string, ctx: Context, operation: string): Promise<T> {
+  private fetchJson<T>(
+    url: string,
+    ctx: Context,
+    operation: string,
+    cursor?: CommentCursor,
+  ): Promise<T> {
     const key = this.apiKey;
     if (!key) {
       // Unreachable in normal operation: the keyed tools gate on hasKey() and
@@ -444,13 +460,21 @@ export class RegulationsGovService {
             // first is a missing record, so discriminate on the body's own text
             // rather than on the status. Clone first — httpErrorFromResponse
             // consumes the body for the fall-through case.
-            const invalidId = await readInvalidIdTitle(response.clone());
+            const invalidId = await readInvalidIdTitle(cursor ? response : response.clone());
+            signal.throwIfAborted();
             if (invalidId) {
+              if (cursor)
+                throw notFound('Regulations.gov rejected the comment list target ID.', {
+                  operation,
+                  reason: 'not_found',
+                });
               throw notFound(
                 `No matching docket, document, or comment found on Regulations.gov for "${invalidId}". Verify the ID (e.g. "EPA-HQ-OAR-2025-0194" for a docket, "EPA-HQ-OAR-2025-0194-0001" for a document, "EPA-HQ-OAR-2025-0194-31102" for a comment).`,
                 { operation, reason: 'not_found' },
               );
             }
+            if (cursor)
+              throw cursorUnavailable('Regulations.gov rejected the comment cursor query.');
           }
           const failure = await httpErrorFromResponse(response, {
             service: 'Regulations.gov',
@@ -496,15 +520,20 @@ function rateLimitRecovery(ctx: Context, retryAfter: string | null) {
  * JSON-RPC parameters.
  */
 async function readInvalidIdTitle(response: Response): Promise<string | null> {
-  let parsed: { errors?: Array<{ title?: string }> };
+  let parsed: unknown;
   try {
-    parsed = (await response.json()) as typeof parsed;
-  } catch {
-    return null;
+    parsed = await response.json();
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
   }
-  for (const error of parsed.errors ?? []) {
-    const match = /^Invalid ID:\s*(.*)$/.exec(error.title ?? '');
-    if (match) return match[1]?.trim() || null;
+  const body = errorEnvelope.safeParse(parsed);
+  if (!body.success) return null;
+  const prefix = 'Invalid ID:';
+  for (const error of body.data.errors) {
+    const item = errorTitle.safeParse(error);
+    if (item.success && item.data.title.startsWith(prefix))
+      return item.data.title.slice(prefix.length).trim() || null;
   }
   return null;
 }

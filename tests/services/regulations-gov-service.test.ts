@@ -16,6 +16,7 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { openCommentCursor } from '@/services/regulations-gov/comment-cursor.js';
 import { bestCpuMs, CPU_TIMED_TEST_TIMEOUT_MS, expectLinearGrowth } from '../helpers/cpu-time.js';
 
 const configMock = vi.hoisted(() => ({
@@ -1276,6 +1277,33 @@ describe('RegulationsGovService', () => {
   });
 
   describe('comment list filters', () => {
+    it('preserves the caller abort during a cursor page read', async () => {
+      const controller = new AbortController();
+      const reason = new DOMException('cancel walk', 'AbortError');
+      const ctx = createMockContext({ signal: controller.signal });
+      const cursor = openCommentCursor('*', 'query', 40)!;
+      fetchSpy.mockImplementationOnce(async (_url, init) => {
+        const response = jsonApiResponse({});
+        vi.spyOn(response, 'json').mockImplementation(async () => {
+          controller.abort(reason);
+          init?.signal?.throwIfAborted();
+        });
+        return response;
+      });
+      await expect(
+        newService().listComments(
+          {
+            filter: { docketId: 'EPA' },
+            page: 1,
+            perPage: 5,
+            cursor,
+          },
+          ctx,
+        ),
+      ).rejects.toBe(reason);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
     function listPage(highlightedContent: string) {
       return jsonApiResponse({
         data: [
@@ -1312,6 +1340,8 @@ describe('RegulationsGovService', () => {
       );
       const params = new URL(String(fetchSpy.mock.calls[0]![0])).searchParams;
       expect(params.get('filter[commentOnId]')).toBe('0900006485883ec6');
+      expect(params.get('sort')).toBe('-postedDate');
+      expect(params.has('filter[lastModifiedDate][ge]')).toBe(false);
       expect(params.get('filter[searchTerm]')).toBe('PFOA');
       expect(params.get('filter[postedDate][ge]')).toBe('2023-05-01');
       expect(params.get('filter[postedDate][le]')).toBe('2023-05-31');

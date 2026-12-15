@@ -7,6 +7,7 @@
  * @module tests/tools/list-public-inspection.tool.test
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
@@ -46,25 +47,46 @@ function contentText(result: Awaited<ReturnType<typeof runToolContract>>): strin
 
 const AGENCY_CATALOG = [
   {
+    name: 'Commerce Department',
+    parent_id: null,
+    short_name: 'DOC',
+    slug: 'commerce-department',
+    child_slugs: [
+      'industry-and-security-bureau',
+      'national-oceanic-and-atmospheric-administration',
+    ],
+  },
+  {
+    name: 'National Oceanic and Atmospheric Administration',
+    parent_id: 54,
+    short_name: 'NOAA',
+    slug: 'national-oceanic-and-atmospheric-administration',
+    child_slugs: [],
+  },
+  {
     name: 'Environmental Protection Agency',
+    child_slugs: [],
     parent_id: null,
     short_name: 'EPA',
     slug: 'environmental-protection-agency',
   },
   {
     name: 'Industry and Security Bureau',
+    child_slugs: [],
     parent_id: 54,
     short_name: 'BIS',
     slug: 'industry-and-security-bureau',
   },
   {
     name: 'Agricultural Marketing Service',
+    child_slugs: [],
     parent_id: 12,
     short_name: 'AMS',
     slug: 'agricultural-marketing-service',
   },
   {
     name: 'Alternate Management Service',
+    child_slugs: [],
     parent_id: 99,
     short_name: 'AMS',
     slug: 'alternate-management-service',
@@ -349,6 +371,118 @@ describe('listPublicInspectionTool', () => {
     );
   });
 
+  it('drops blanks and distinguishes a known agency with no filings from an empty day', async () => {
+    registerCatalogRoute();
+    http.route({ match: isCurrentEndpoint, respond: Response.json({ results: SAMPLE_FILINGS }) });
+    const all = await runToolContract(listPublicInspectionTool, { agencies: ['', '   '] });
+    expect(all.structuredContent).toMatchObject({ totalCount: 4 });
+    expect(all.structuredContent).not.toHaveProperty('notice');
+    expect(http.calls).toHaveLength(1);
+
+    const empty = await runToolContract(listPublicInspectionTool, {
+      agencies: [' ', ' Agricultural Marketing Service ', ''],
+    });
+    expect(empty.structuredContent).toMatchObject({
+      totalCount: 0,
+      results: [],
+      notice: expect.stringContaining('matched the filters out of 4 filings'),
+    });
+    expect(contentText(empty)).toContain('matched the filters out of 4 filings');
+    expect(contentText(empty)).toContain('read as agricultural-marketing-service');
+  });
+
+  it('expands before paging, keeps overlapping filings once and excludes siblings on a leaf', async () => {
+    registerCatalogRoute();
+    const results = [
+      ...SAMPLE_FILINGS,
+      { document_number: '2025-15040', agencies: [AGENCY_CATALOG[1]] },
+      { document_number: 'joint', agencies: [AGENCY_CATALOG[0], AGENCY_CATALOG[1]] },
+    ];
+    http.route({ match: isDateEndpoint('2025-08-06'), respond: Response.json({ results }) });
+    const input = {
+      date: '2025-08-06',
+      agencies: ['DOC', ' ', 'industry-and-security-bureau'],
+      per_page: 1,
+    };
+    for (const [index, documentNumber] of ['2026-24712', '2025-15040', 'joint'].entries()) {
+      const page = await runToolContract(listPublicInspectionTool, { ...input, page: index + 1 });
+      expect(page.structuredContent).toMatchObject({
+        totalCount: 3,
+        totalPages: 3,
+        results: [{ documentNumber }],
+        notice: expect.stringContaining('read as commerce-department'),
+      });
+      expect(contentText(page)).toContain(documentNumber);
+      expect(contentText(page)).toContain('read as commerce-department');
+    }
+    const leaf = await runToolContract(listPublicInspectionTool, {
+      date: input.date,
+      agencies: ['industry-and-security-bureau'],
+    });
+    expect(leaf.structuredContent).toMatchObject({
+      totalCount: 1,
+      results: [{ documentNumber: '2026-24712' }],
+    });
+    expect(leaf.structuredContent).not.toHaveProperty('notice');
+    expect(http.calls).toHaveLength(5);
+  });
+
+  it.each([['unknown'], ['EPA', 'unknown', '  '], ['AMS', 'unknown', 'bad *name*']])(
+    'rejects unresolved filters before fetching any filings (%s)',
+    async (...agencies: string[]) => {
+      registerCatalogRoute();
+      http.route({ match: isCurrentEndpoint, respond: Response.json({ results: SAMPLE_FILINGS }) });
+      const result = await runToolContract(listPublicInspectionTool, { agencies });
+      expect(http.calls).toHaveLength(1);
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.ValidationError,
+          message: expect.stringContaining('"unknown"'),
+          data: {
+            reason: 'invalid_filter',
+            recovery: { hint: expect.stringContaining('environmental-protection-agency') },
+          },
+        },
+      });
+      const text = markdownText(contentText(result));
+      expect(text).toContain('"unknown"');
+      expect(text).toContain('environmental-protection-agency');
+      expect(text).toContain('reason invalid_filter');
+      if (agencies.includes('AMS')) {
+        for (const value of [
+          'bad *name*',
+          'agricultural-marketing-service',
+          'alternate-management-service',
+        ]) {
+          expect(text).toContain(value);
+          expect(result.structuredContent).toMatchObject({
+            error: { message: expect.stringContaining(value) },
+          });
+        }
+      }
+    },
+  );
+
+  it('discloses slug-only matches and unchecked values after catalog failure', async () => {
+    http.route({ match: /\/agencies\.json$/, respond: new Response(null, { status: 503 }) });
+    http.route({ match: isCurrentEndpoint, respond: Response.json({ results: SAMPLE_FILINGS }) });
+    for (const agencies of [
+      ['FAA', 'bad *name*', 'ENVIRONMENTAL-PROTECTION-AGENCY'],
+      ['environmental-protection-agency'],
+    ]) {
+      const result = await runToolContract(listPublicInspectionTool, { agencies });
+      expect(result.structuredContent).toMatchObject({
+        totalCount: 2,
+        notice: expect.stringMatching(/catalog.*unavailable.*sub-agencies/i),
+      });
+      const { notice } = z.object({ notice: z.string() }).parse(result.structuredContent);
+      expect(markdownText(contentText(result))).toContain(notice);
+      expect(notice).not.toMatch(/environmental-protection-agency/i);
+      if (agencies.includes('FAA')) expect(notice).toMatch(/unchecked.*FAA.*bad \*name\*/i);
+      else expect(notice).not.toMatch(/unchecked/i);
+    }
+  });
+
   it('raises declared invalid_filter on ambiguous agency acronyms on both surfaces', async () => {
     registerCatalogRoute();
     const result = await runToolContract(listPublicInspectionTool, { agencies: ['AMS'] });
@@ -391,9 +525,37 @@ describe('listPublicInspectionTool', () => {
     expect(contentText(result)).toContain('reason upstream_unavailable');
   });
 
-  it('clamps per_page past 100, slices local pages, and composes clamp + past-end + rewrite notices', async () => {
+  it('defaults to 20 filings in one request', async () => {
+    const results = Array.from({ length: 21 }, (_, i) => ({ document_number: `2026-${i}` }));
+    http.route({ match: isCurrentEndpoint, respond: Response.json({ count: 21, results }) });
+    const result = await runToolContract(listPublicInspectionTool, {});
+    expect(result.structuredContent).toMatchObject({ totalCount: 21, totalPages: 2, nextPage: 2 });
+    expect(result.structuredContent).toHaveProperty('results.length', 20);
+    expect(contentText(result).match(/\[FR /g)).toHaveLength(20);
+    expect(http.calls).toHaveLength(1);
+  });
+
+  it('fits the 2026-12-14 list in one call', async () => {
+    const results = Array.from({ length: 131 }, (_, i) => ({ document_number: `2026-${i}` }));
+    http.route({
+      match: isDateEndpoint('2026-12-14'),
+      respond: Response.json({ count: 131, results }),
+    });
+    const result = await runToolContract(listPublicInspectionTool, {
+      date: '2026-12-14',
+      per_page: 1500,
+    });
+    expect(result.structuredContent).toMatchObject({ totalCount: 131, totalPages: 1 });
+    expect(result.structuredContent).toHaveProperty('results.length', 131);
+    expect(result.structuredContent).not.toHaveProperty('nextPage');
+    expect(contentText(result).match(/\[FR /g)).toHaveLength(131);
+    expect(contentText(result)).not.toContain('**Next page:**');
+    expect(http.calls).toHaveLength(1);
+  });
+
+  it('clamps per_page past 1500, slices local pages, and composes clamp + past-end + rewrite notices', async () => {
     registerCatalogRoute();
-    const many = Array.from({ length: 125 }, (_, i) => ({
+    const many = Array.from({ length: 1501 }, (_, i) => ({
       ...SAMPLE_FILINGS[1],
       document_number: `2026-${10000 + i}`,
       title: `EPA Filing ${i}  `,
@@ -408,9 +570,22 @@ describe('listPublicInspectionTool', () => {
       }),
     });
 
+    for (const page of [1, 2]) {
+      await runToolContract(listPublicInspectionTool, { page, per_page: 100 });
+      const result = await runToolContract(listPublicInspectionTool, { page, per_page: 1500 });
+      expect(result.structuredContent).toMatchObject({ totalCount: 1501, totalPages: 2 });
+      expect(result.structuredContent).toHaveProperty('results.length', page === 1 ? 1500 : 1);
+      expect(contentText(result).match(/\[FR /g)).toHaveLength(page === 1 ? 1500 : 1);
+      if (page === 1) expect(result.structuredContent).toHaveProperty('nextPage', 2);
+      else expect(result.structuredContent).not.toHaveProperty('nextPage');
+      if (page === 2) expect(contentText(result)).toContain('[FR 2026-11500]');
+    }
+    expect(http.calls).toHaveLength(4);
+    expect(new Set(http.calls.map((c) => c.request.url)).size).toBe(1);
+
     const page1 = await runToolContract(listPublicInspectionTool, {
       agencies: ['EPA'],
-      per_page: 250,
+      per_page: 1501,
       page: 1,
     });
     const p1 = page1.structuredContent as {
@@ -420,16 +595,17 @@ describe('listPublicInspectionTool', () => {
       notice?: string;
       results: Array<{ documentNumber: string }>;
     };
-    expect(p1.results).toHaveLength(100);
-    expect(p1.totalCount).toBe(125);
+    expect(p1.results).toHaveLength(1500);
+    expect(p1.totalCount).toBe(1501);
     expect(p1.totalPages).toBe(2);
     expect(p1.nextPage).toBe(2);
-    expect(p1.notice).toContain('Requested per_page 250; applied per_page 100');
+    expect(p1.notice).toContain('Requested per_page 1501; applied per_page 1500');
+    expect(markdownText(contentText(page1))).toContain(p1.notice);
     expect(p1.notice).toContain('agencies "EPA" read as environmental-protection-agency.');
 
     const pastEnd = await runToolContract(listPublicInspectionTool, {
       agencies: ['EPA'],
-      per_page: 250,
+      per_page: 1501,
       page: 5,
     });
     const p5 = pastEnd.structuredContent as {
@@ -442,9 +618,10 @@ describe('listPublicInspectionTool', () => {
     expect(p5.results).toEqual([]);
     expect(p5.totalPages).toBe(2);
     expect(p5.nextPage).toBeUndefined();
-    expect(p5.notice).toContain('Requested per_page 250; applied per_page 100');
+    expect(p5.notice).toContain('Requested per_page 1501; applied per_page 1500');
     expect(p5.notice).toContain('Page 5 is past the end');
-    expect(p5.notice).toContain('last page is 2 at per_page 100');
+    expect(p5.notice).toContain('last page is 2 at per_page 1500');
+    expect(markdownText(contentText(pastEnd))).toContain(p5.notice);
     expect(p5.notice).toContain('agencies "EPA" read as environmental-protection-agency.');
   });
 

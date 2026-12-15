@@ -62,7 +62,9 @@ const ServerConfigSchema = z.object({
   resolveAgencies: z
     .stringbool()
     .default(true)
-    .describe('Accept Federal Register agency names and acronyms in addition to agency slugs.'),
+    .describe(
+      'Resolve Federal Register agency names and acronyms and include sub-agencies in public inspection. Set false to match only direct slugs in public inspection.',
+    ),
 });
 
 export type ServerConfig = z.infer<typeof ServerConfigSchema>;

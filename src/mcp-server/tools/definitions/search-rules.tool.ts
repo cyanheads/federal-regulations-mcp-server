@@ -16,6 +16,7 @@ import { normalizePart } from '@/services/ecfr/cite.js';
 import { getFederalRegisterService } from '@/services/federal-register/federal-register-service.js';
 import {
   type AgencyResolution,
+  FR_MAX_ITEMS,
   type FrCitationResponse,
   type FrSearchParams,
   type FrSearchResult,
@@ -23,6 +24,7 @@ import {
 } from '@/services/federal-register/types.js';
 import { agencyNotice } from './agency-notice.js';
 import { isoDate } from './date-input.js';
+import { documentTreatmentFields, formatDocumentTreatment } from './document-treatment.js';
 import {
   escapePipes,
   formatAgencies,
@@ -33,18 +35,12 @@ import {
   formatSignificant,
 } from './format-utils.js';
 import { FIRST_FR_API_VOLUME, frCitation, parseFrCitation } from './fr-citation.js';
-import { FEDERAL_REGISTER_PAGE_CEILING, pageSpan, raisePerPageAdvice } from './paging.js';
+import { federalRegisterPageCeiling, pageSpan } from './paging.js';
 import { presidentialSchema } from './presidential-schema.js';
 import { clampSize, joinNotices, perPageInput, type SizeLimit } from './size-limit.js';
 
-/**
- * per_page bounds. The Federal Register serves at most 100 a page, and treats
- * exactly 1 as its default page size rather than one result.
- */
-const PER_PAGE: SizeLimit = { name: 'per_page', min: 2, max: 100, default: 20 };
-
-/** The Federal Register's `count` saturates here; a larger set reports this number. */
-const FR_COUNT_CAP = 10_000;
+/** Server page sizes for ordinary and local citation searches. */
+const PER_PAGE: SizeLimit = { name: 'per_page', min: 2, max: 500, default: 20 };
 
 /** What narrows a search, apart from its order and paging. */
 type SearchFilters = Omit<FrSearchParams, 'order' | 'page' | 'perPage'>;
@@ -147,7 +143,7 @@ function citationNotice(
 export const searchRulesTool = tool('regulations_search_rules', {
   title: 'regulations_search_rules',
   description:
-    'Search the Federal Register — the daily journal of US proposed rules, final rules, notices, and presidential documents (1994–present) — filtering by full-text query, document type, agency slug, publication date range, affected CFR title and part, printed docket number, RIN, EO 12866 significance, effective date range, and for presidential documents the executive order number, subtype, president, and signing date range, all combined. A page cite from a CFR source note ("89 FR 49102", with its date) resolves to the documents printed on that page. The primary discovery entry point: results carry the document number (open with regulations_get_document), its citation and page range, each issuing agency with its filterable slug, printed docket numbers, Regulations.gov docket and document IDs, comment count and comment URL, whether the comment period is open, RINs, significance, presidential-document identifiers, and affected CFR parts that chain into the comment and codified-text tools. A query ranks by relevance unless order says otherwise; filter-only browsing lists newest first. The Federal Register caps navigation at 50 pages and the match count at 10,000; when a result set is larger, narrow with published_after/published_before rather than paging deeper.',
+    'Search the Federal Register — the daily journal of US proposed rules, final rules, notices, and presidential documents (1994–present) — filtering by full-text query, document type, agency slug, publication date range, affected CFR title and part, printed docket number, RIN, EO 12866 significance, effective date range, and for presidential documents the executive order number, subtype, president, and signing date range, all combined. A page cite from a CFR source note ("89 FR 49102", with its date) resolves to the documents printed on that page. The primary discovery entry point: results carry the document number (open with regulations_get_document), its citation and page range, each issuing agency with its filterable slug, printed docket numbers, Regulations.gov docket and document IDs, comment count and comment URL, whether the comment period is open, RINs, significance, presidential-document identifiers, disposition notes, correction links, and affected CFR parts that chain into the comment and codified-text tools. A query ranks by relevance unless order says otherwise; filter-only browsing lists newest first. The Federal Register stops counting at 10,000 and requires page × applied per_page ≤ 10,000. Narrow larger searches with published_after/published_before.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     query: z
@@ -172,7 +168,7 @@ export const searchRulesTool = tool('regulations_search_rules', {
       .union([z.literal(''), isoDate()])
       .optional()
       .describe(
-        'Earliest publication date, ISO 8601 (YYYY-MM-DD), a real calendar day. Combine with published_before to window large result sets — the FR caps navigation at 50 pages.',
+        'Earliest publication date, ISO 8601 (YYYY-MM-DD), a real calendar day. Combine with published_before to window large result sets — the Federal Register only serves pages ending within the first 10,000 matches.',
       ),
     published_before: z
       .union([z.literal(''), isoDate()])
@@ -239,7 +235,7 @@ export const searchRulesTool = tool('regulations_search_rules', {
       .boolean()
       .optional()
       .describe(
-        'true: only documents the Federal Register flags significant under EO 12866. false: only documents flagged not significant. Documents with no determination — every presidential document and most notices — match neither.',
+        'Pass true for documents flagged significant under EO 12866 or false for those flagged not significant. Documents with no determination match neither, including all presidential documents, most notices and some rules.',
       ),
     effective_after: z
       .union([z.literal(''), isoDate()])
@@ -267,20 +263,15 @@ export const searchRulesTool = tool('regulations_search_rules', {
       .describe(
         'Result order. Defaults to relevance with a query, newest without one. relevance without a query falls back to newest first; oldest lists the earliest publications first. Ignored with citation, whose matches come in page order.',
       ),
-    per_page: perPageInput(
-      PER_PAGE,
-      (bounds) =>
-        `Results per page (${bounds}). The Federal Register API treats exactly 1 as its default page size instead of returning one result.`,
-    ),
+    per_page: perPageInput(PER_PAGE, (bounds) => `Results per page (${bounds}).`),
     page: z
       .number()
       .int()
       .min(1)
-      .max(50)
       .optional()
       .default(1)
       .describe(
-        'Page number (1–50, default 1). The Federal Register serves 50 pages, so a query reaches 50 × per_page matches (5,000 at per_page 100); totalPages and nextPage in the response say how far this one goes. To reach past that, narrow with published_after/published_before rather than paging deeper.',
+        'Page number (default 1). Outside citation lookups the last possible page is floor(10,000 / applied per_page), or 500 at the default size. Follow nextPage through totalPages. Narrow with published_after/published_before to reach later matches.',
       ),
   }),
   output: z.object({
@@ -342,7 +333,7 @@ export const searchRulesTool = tool('regulations_search_rules', {
               .string()
               .nullable()
               .describe(
-                "Regulations.gov docket ID — chains into regulations_get_docket / regulations_find_comments(docket_id). Null when the document is not on Regulations.gov. An <AGENCY>_FRDOC_0001 docket (EPA_FRDOC_0001 holds 3,451 documents) is Regulations.gov's catch-all for Federal Register documents outside a rulemaking docket, so this document's comments come from regulationsGovDocumentId instead.",
+                "Regulations.gov docket ID — chains into regulations_get_docket / regulations_find_comments(docket_id). Null when the Federal Register supplies none. An <AGENCY>_FRDOC_0001 docket (EPA_FRDOC_0001 holds thousands of documents) is Regulations.gov's catch-all for Federal Register documents outside a rulemaking docket, so this document's comments come from regulationsGovDocumentId instead.",
               ),
             regulationsGovDocumentId: z
               .string()
@@ -354,7 +345,7 @@ export const searchRulesTool = tool('regulations_search_rules', {
               .number()
               .nullable()
               .describe(
-                'Comments Regulations.gov received on this document, as the Federal Register reports it; null when not on Regulations.gov. Can exceed the comment records regulations_find_comments lists.',
+                'Comments Regulations.gov received on this document, as the Federal Register reports it; null when the count is unavailable. Can exceed the comment records regulations_find_comments lists.',
               ),
             commentUrl: z
               .string()
@@ -392,9 +383,10 @@ export const searchRulesTool = tool('regulations_search_rules', {
               .boolean()
               .nullable()
               .describe(
-                'Whether the Federal Register flags the document significant under EO 12866; null when no determination is recorded (every presidential document, most notices).',
+                'Whether the Federal Register flags the document significant under EO 12866. A null means no determination is recorded, as for all presidential documents, most notices and some rules.',
               ),
             presidential: presidentialSchema(),
+            ...documentTreatmentFields(),
             htmlUrl: z.string().describe('Federal Register web URL for the document.'),
           })
           .describe('One matching Federal Register document.'),
@@ -410,7 +402,7 @@ export const searchRulesTool = tool('regulations_search_rules', {
     totalPages: z
       .number()
       .describe(
-        'Pages at this per_page, at most the 50 the Federal Register serves; 0 when nothing matched.',
+        'Reachable pages at this per_page, at most floor(10,000 / applied per_page) outside local citation lookups. Zero when nothing matched.',
       ),
     nextPage: z
       .number()
@@ -420,14 +412,14 @@ export const searchRulesTool = tool('regulations_search_rules', {
       .boolean()
       .optional()
       .describe(
-        'True when more documents matched than 50 pages reach at this per_page, so some are on no page — set on every page of such a set.',
+        'True on every page when the count reaches the 10,000 reporting limit or exceeds what the reachable pages hold.',
       ),
     shown: z.number().optional().describe('Results returned on this page.'),
     cap: z
       .number()
       .optional()
       .describe(
-        'The most matches 50 pages reach at this per_page (50 × per_page); set with truncated.',
+        'Maximum reachable matches at this page size (floor(10,000 / applied per_page) × applied per_page). Set with truncated.',
       ),
     notice: z
       .string()
@@ -442,6 +434,13 @@ export const searchRulesTool = tool('regulations_search_rules', {
     nextPage: { label: 'Next page' },
   },
   errors: [
+    {
+      reason: 'page_out_of_window',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'An ordinary search requests a page ending beyond the first 10,000 items.',
+      recovery:
+        'Use the last page named in the error or an earlier page, or narrow with published_after and published_before and restart at page 1.',
+    },
     {
       reason: 'upstream_unavailable',
       code: JsonRpcErrorCode.ServiceUnavailable,
@@ -574,6 +573,13 @@ export const searchRulesTool = tool('regulations_search_rules', {
 
     const size = clampSize(input.per_page, PER_PAGE, 'regulations_search_rules', ctx);
     const perPage = size.value;
+    const ceiling = federalRegisterPageCeiling(perPage);
+    if (!citation && input.page > ceiling) {
+      throw ctx.fail(
+        'page_out_of_window',
+        `Page ${input.page} exceeds the Federal Register window. At applied per_page ${perPage}, the last page is ${ceiling}.`,
+      );
+    }
     const service = getFederalRegisterService();
     let total: number;
     let results: FrSearchResult[];
@@ -613,7 +619,7 @@ export const searchRulesTool = tool('regulations_search_rules', {
       total,
       perPage,
       page: input.page,
-      ceiling: FEDERAL_REGISTER_PAGE_CEILING,
+      ceiling: citation ? Math.ceil(total / perPage) : ceiling,
     });
     ctx.enrich.total(total);
     ctx.enrich({
@@ -632,28 +638,17 @@ export const searchRulesTool = tool('regulations_search_rules', {
           rewriteNotice,
         ),
       );
-    } else if (span.truncated) {
-      const raise = raisePerPageAdvice({
-        total,
-        perPage,
-        maxPerPage: PER_PAGE.max,
-        ceiling: FEDERAL_REGISTER_PAGE_CEILING,
-      });
-      // A count at the cap is a floor; per_page advice never promises to reach it,
-      // since 50 pages of the largest per_page reach half the cap.
+    } else if (span.truncated || (!citation && total >= FR_MAX_ITEMS)) {
       const matched =
-        total >= FR_COUNT_CAP
-          ? `At least ${formatCount(FR_COUNT_CAP)} documents matched (the Federal Register stops counting at ${formatCount(FR_COUNT_CAP)}), but it serves`
-          : `${formatCount(total)} documents matched, but the Federal Register serves`;
-      const guidance = [
+        total >= FR_MAX_ITEMS
+          ? `At least ${formatCount(FR_MAX_ITEMS)} documents matched (the Federal Register stops counting at ${formatCount(FR_MAX_ITEMS)}).`
+          : `${formatCount(total)} documents matched.`;
+      const guidance = joinNotices(
         size.notice,
-        `${matched} ${FEDERAL_REGISTER_PAGE_CEILING} pages, so only the first ${formatCount(span.reachable)} are reachable at per_page ${perPage}.`,
-        raise,
-        `${raise ? 'Or narrow' : 'Narrow'} with published_after / published_before (or type, agencies, query, cfr_title / cfr_part, docket_id, rin, significant, effective_after / effective_before; for presidential documents, president, presidential_document_type, signed_after / signed_before) to bring the rest within reach.`,
+        `${matched} At per_page ${perPage}, the Federal Register serves ${ceiling} pages covering the first ${formatCount(span.reachable)} matches.`,
+        'Narrow with published_after / published_before (or type, agencies, query, cfr_title / cfr_part, docket_id, rin, significant, effective_after / effective_before; for presidential documents, president, presidential_document_type, signed_after / signed_before) to check for further matches.',
         rewriteNotice,
-      ]
-        .filter(Boolean)
-        .join(' ');
+      );
       ctx.enrich.truncated({ shown: results.length, cap: span.reachable, guidance });
     } else if (rewriteNotice) {
       ctx.enrich.notice(joinNotices(size.notice, rewriteNotice));
@@ -693,8 +688,11 @@ export const searchRulesTool = tool('regulations_search_rules', {
       const commentLink = r.commentUrl
         ? ` · comment at: ${markdownLink(r.commentUrl, r.commentUrl)}`
         : '';
+      const metadata = [escapePipes(tail.join(' · ')), ...formatDocumentTreatment(r)].filter(
+        Boolean,
+      );
       lines.push(
-        `| | | ${escapePipes(tail.join(' · '))}${commentLink} · ${markdownLink(r.htmlUrl, r.htmlUrl)} | | | |`,
+        `| | | ${metadata.join(' · ')}${commentLink} · ${markdownLink(r.htmlUrl, r.htmlUrl)} | | | |`,
       );
     }
     return [{ type: 'text', text: lines.join('\n') }];

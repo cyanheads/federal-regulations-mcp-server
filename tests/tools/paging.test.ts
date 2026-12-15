@@ -8,7 +8,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
-  FEDERAL_REGISTER_PAGE_CEILING,
+  federalRegisterPageCeiling,
   pageSpan,
   REGULATIONS_GOV_PAGE_CEILING,
   raisePerPageAdvice,
@@ -19,7 +19,9 @@ describe('pageSpan', () => {
 
   it('uses the ceilings each upstream serves', () => {
     expect(REGULATIONS_GOV_PAGE_CEILING).toBe(40);
-    expect(FEDERAL_REGISTER_PAGE_CEILING).toBe(50);
+    expect(federalRegisterPageCeiling(20)).toBe(500);
+    expect(federalRegisterPageCeiling(499)).toBe(20);
+    expect(federalRegisterPageCeiling(3)).toBe(3333);
   });
 
   it('reports nothing to page when nothing matched', () => {
@@ -79,17 +81,18 @@ describe('pageSpan', () => {
     expect(pageSpan({ total: 0, perPage: 25, page: 7, ceiling }).pastEnd).toBe(false);
   });
 
-  it('caps totalPages at the Federal Register ceiling', () => {
-    const span = pageSpan({
-      total: 4429,
-      perPage: 20,
-      page: 1,
-      ceiling: FEDERAL_REGISTER_PAGE_CEILING,
-    });
-    expect(span).toMatchObject({ totalPages: 50, nextPage: 2, reachable: 1000, truncated: true });
+  it('caps totalPages at the last full Federal Register request', () => {
     expect(
-      pageSpan({ total: 4429, perPage: 100, page: 1, ceiling: FEDERAL_REGISTER_PAGE_CEILING }),
-    ).toMatchObject({ totalPages: 45, truncated: false });
+      pageSpan({ total: 9981, perPage: 499, page: 20, ceiling: federalRegisterPageCeiling(499) }),
+    ).toEqual({
+      totalPages: 20,
+      reachable: 9980,
+      truncated: true,
+      pastEnd: false,
+    });
+    expect(
+      pageSpan({ total: 4429, perPage: 20, page: 1, ceiling: federalRegisterPageCeiling(20) }),
+    ).toMatchObject({ totalPages: 222, nextPage: 2, truncated: false });
   });
 });
 

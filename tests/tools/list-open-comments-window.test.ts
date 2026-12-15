@@ -11,6 +11,7 @@ import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
 import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
 import { createFetchMock, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { markdownText } from '../helpers/markdown-text.js';
 
 /**
  * Unkeyed, set before any import: building a tool reads the server config (its
@@ -266,6 +267,20 @@ function sentUrls(): URL[] {
 }
 
 describe('regulations_list_open_comments whole-window fetch', () => {
+  it('keeps the last copy of a repeated document and pages by 20 by default', async () => {
+    serveWindow([...newestFirstWindow(21), row('2026-10000', '2026-09-22')]);
+    const result = await runToolContract(listOpenCommentsTool, {});
+    expect(result.structuredContent).toMatchObject({ totalCount: 21, totalPages: 2, nextPage: 2 });
+    const { results } = result.structuredContent as Structured;
+    expect(results).toHaveLength(20);
+    expect(results[0]).toMatchObject({
+      documentNumber: '2026-10000',
+      commentsCloseOn: '2026-09-22',
+    });
+    expect(text(result).match(/\[FR /g)).toHaveLength(20);
+    expect(sentUrls()).toHaveLength(1);
+  });
+
   it('fetches the window in one request of the default types with only the rendered fields', async () => {
     serveWindow([row('2026-17211', '2026-09-23')]);
     await runToolContract(listOpenCommentsTool, {});
@@ -279,16 +294,215 @@ describe('regulations_list_open_comments whole-window fetch', () => {
     expect(url!.searchParams.getAll('fields[]').sort()).toEqual(
       [
         'agencies',
+        'cfr_references',
         'comment_url',
         'comments_close_on',
         'docket_ids',
         'document_number',
         'publication_date',
         'regulations_dot_gov_info',
+        'significant',
         'title',
         'type',
       ].sort(),
     );
+  });
+
+  it('shows all determinations and affected parts without filtering by default', async () => {
+    const rows = [
+      {
+        ...row('2026-24778', '2026-12-18'),
+        significant: true,
+        cfr_references: [{ title: 40, part: '60' }],
+      },
+      {
+        ...row('2026-24779', '2026-12-19'),
+        significant: false,
+        cfr_references: [
+          { title: 12, part: 1 },
+          { title: 12, part: '1203a' },
+          { title: 12, part: null },
+        ],
+      },
+      { ...row('2026-24780', '2026-12-20'), significant: null, cfr_references: [] },
+      row('2026-24781', '2026-12-21'),
+    ];
+    serveWindow(rows);
+    const result = await runToolContract(listOpenCommentsTool, {});
+    expect(result.structuredContent).toMatchObject({
+      results: [
+        {
+          documentNumber: '2026-24778',
+          significant: true,
+          cfrReferences: [{ title: 40, part: '60' }],
+        },
+        {
+          significant: false,
+          cfrReferences: [
+            { title: 12, part: '1' },
+            { title: 12, part: '1203a' },
+          ],
+        },
+        { significant: null, cfrReferences: [] },
+        { significant: null, cfrReferences: [] },
+      ],
+    });
+    expect(result.structuredContent).not.toHaveProperty('notice');
+    const rendered = markdownText(text(result));
+    expect(rendered).toContain('| significant (EO 12866) | 40 CFR 60 |');
+    expect(rendered).toContain('| not significant (EO 12866) | 12 CFR 1, 12 CFR 1203a |');
+    expect(rendered.match(/no determination \| —/g)).toHaveLength(2);
+  });
+
+  it.each([true, false])(
+    'filters significant=%s after deduplication across requests and before paging',
+    async (significant) => {
+      const docs = [
+        { ...row('2026-17211', '2026-10-01'), significant },
+        { ...row('2026-17212', '2026-09-25'), significant: !significant },
+        { ...row('2026-17213', '2026-09-25'), significant },
+        ...newestFirstWindow(1997),
+        row('2026-17213', '2026-09-25'),
+        row('2026-10000', '2026-10-01'),
+        { ...row('2026-9999', '2026-10-01'), significant },
+        { ...row('2026-9998', '2026-10-02'), significant },
+        row('2026-8888', ''),
+      ];
+      serveWindow(docs);
+      for (const [page, number] of [
+        [1, '2026-9999'],
+        [2, '2026-17211'],
+        [3, '2026-9998'],
+      ] as const) {
+        const result = await runToolContract(listOpenCommentsTool, {
+          significant,
+          per_page: 1,
+          page,
+        });
+        expect(result.structuredContent).toMatchObject({
+          results: [{ documentNumber: number, significant }],
+          totalCount: 3,
+          totalPages: 3,
+        });
+        const rendered = text(result);
+        expect(rendered).toContain(`[FR ${number}]`);
+        expect(rendered).toContain('**Total pages:** 3');
+        if (page < 3) {
+          expect(result.structuredContent).toHaveProperty('nextPage', page + 1);
+          expect(rendered).toContain(`**Next page:** ${page + 1}`);
+        } else {
+          expect(result.structuredContent).not.toHaveProperty('nextPage');
+          expect(rendered).not.toContain('**Next page:**');
+        }
+        for (const surface of [(result.structuredContent as Structured).notice, rendered]) {
+          expect(surface).toContain('1,998 open documents');
+          expect(surface).toContain('no significance determination');
+        }
+      }
+      expect(sentUrls().map((u) => u.searchParams.get('page'))).toEqual([
+        '1',
+        '2',
+        '1',
+        '2',
+        '1',
+        '2',
+      ]);
+      expect(sentUrls().some((u) => u.searchParams.has('conditions[significant]'))).toBe(false);
+    },
+  );
+
+  it('counts only fetched undetermined rows and composes all notices on an empty match', async () => {
+    serveAgencyCatalog();
+    serveWindow(newestFirstWindow(10_500));
+    const result = await runToolContract(listOpenCommentsTool, {
+      agencies: ['SAMPLE'],
+      significant: false,
+      per_page: 1501,
+    });
+    expect(result.structuredContent).toMatchObject({
+      results: [],
+      totalCount: 0,
+      totalPages: 0,
+      truncated: true,
+      shown: 0,
+    });
+    expect(result.structuredContent).not.toHaveProperty('nextPage');
+    for (const surface of [
+      (result.structuredContent as Structured).notice,
+      markdownText(text(result)),
+    ]) {
+      expect(surface).toContain('10,000 open documents');
+      expect(surface).toContain('10,000-document maximum');
+      expect(surface).toContain('Drop significant');
+      expect(surface).toContain('agencies "SAMPLE" read as sample-agency.');
+      expect(surface).toContain('Requested per_page 1501; applied per_page 1500');
+    }
+  });
+
+  it('reports zero undetermined documents when every flag is known', async () => {
+    const docs = [{ ...row('2026-1', '2026-12-18'), significant: true }];
+    serveWindow(docs);
+    const result = await runToolContract(listOpenCommentsTool, { significant: false });
+    for (const surface of [(result.structuredContent as Structured).notice, text(result)]) {
+      expect(surface).toContain('0 open documents');
+      expect(surface).toContain('Drop significant');
+    }
+  });
+
+  it('discloses one exclusion on a past-end page', async () => {
+    const docs = [
+      { ...row('2026-1', '2026-12-18'), significant: false },
+      row('2026-2', '2026-12-18'),
+    ];
+    serveWindow(docs);
+    const result = await runToolContract(listOpenCommentsTool, {
+      significant: false,
+      page: 2,
+      per_page: 1501,
+    });
+    expect(result.structuredContent).toMatchObject({ results: [], totalCount: 1, totalPages: 1 });
+    for (const surface of [
+      (result.structuredContent as Structured).notice,
+      markdownText(text(result)),
+    ]) {
+      expect(surface).toContain('1 open document with no significance determination');
+      expect(surface).toContain('Page 2 is past the end');
+      expect(surface).toContain('last page is 1 at per_page 1500');
+      expect(surface).toContain('Requested per_page 1501; applied per_page 1500');
+    }
+  });
+
+  it('fits the 2026-12-14 three-type window in one call', async () => {
+    vi.setSystemTime(new Date('2026-12-14T12:00:00Z'));
+    const docs = Array.from({ length: 1051 }, (_, i) =>
+      row(`2026-${i}`, '2026-12-15', i < 209 ? 'Proposed Rule' : i < 233 ? 'Rule' : 'Notice'),
+    );
+    serveWindow(docs);
+    const result = await runToolContract(listOpenCommentsTool, {
+      type: ['PRORULE', 'RULE', 'NOTICE'],
+      per_page: 1500,
+    });
+    expect(result.structuredContent).toMatchObject({ totalCount: 1051, totalPages: 1 });
+    expect((result.structuredContent as Structured).results).toHaveLength(1051);
+    expect(result.structuredContent).not.toHaveProperty('nextPage');
+    expect(text(result).match(/\[FR /g)).toHaveLength(1051);
+    expect(text(result)).not.toContain('**Next page:**');
+    expect(sentUrls()).toHaveLength(1);
+  });
+
+  it('slices 1,501 matches at 1,500 without additional upstream requests', async () => {
+    serveWindow(newestFirstWindow(1501));
+    for (const page of [1, 2]) {
+      await runToolContract(listOpenCommentsTool, { page, per_page: 100 });
+      const result = await runToolContract(listOpenCommentsTool, { page, per_page: 1500 });
+      expect(result.structuredContent).toMatchObject({ totalCount: 1501, totalPages: 2 });
+      expect((result.structuredContent as Structured).results).toHaveLength(page === 1 ? 1500 : 1);
+      expect(text(result).match(/\[FR /g)).toHaveLength(page === 1 ? 1500 : 1);
+      if (page === 1) expect(result.structuredContent).toHaveProperty('nextPage', 2);
+      else expect(result.structuredContent).not.toHaveProperty('nextPage');
+    }
+    expect(sentUrls()).toHaveLength(4);
+    expect(new Set(sentUrls().map(String)).size).toBe(1);
   });
 
   it('opens page 1 with the soonest-closing documents in the whole window', async () => {

@@ -2272,6 +2272,7 @@ describe('pending Federal Register final rules on current numeric-part reads (#8
       () => new Response('<!DOCTYPE html><html><body>503</body></html>', { status: 200 }),
     ],
     ['malformed JSON', () => new Response('{"count": [', { status: 200 })],
+    ['incomplete pending-rule data', () => Response.json({ count: 1, results: [] })],
   ])(
     'degrades cleanly on FR %s with text intact, no pendingRules, and a degradation notice',
     async (_label, responder) => {
@@ -2328,10 +2329,20 @@ describe('pending Federal Register final rules on current numeric-part reads (#8
 
   it('propagates caller cancellation during the FR pending-rules lookup as RequestCancelled', async () => {
     const controller = new AbortController();
+    const reason = new DOMException('caller cancelled', 'AbortError');
+    let upstreamReason: unknown;
     servePendingRules(
-      () =>
-        new Promise<Response>(() => {
-          controller.abort(new DOMException('caller cancelled', 'AbortError'));
+      (request) =>
+        new Promise<Response>((_resolve, reject) => {
+          request.signal.addEventListener(
+            'abort',
+            () => {
+              upstreamReason = request.signal.reason;
+              reject(upstreamReason);
+            },
+            { once: true },
+          );
+          controller.abort(reason);
         }),
     );
     serveVersioner((req) => (req.section === '141.61' ? xml(XML_141_61) : null));
@@ -2343,6 +2354,7 @@ describe('pending Federal Register final rules on current numeric-part reads (#8
     );
     const error = failure(result);
     expect(error.code).toBe(-32011);
+    expect(upstreamReason).toBe(reason);
     expect(pendingRulesRequests()).toHaveLength(1);
   });
 });

@@ -17,7 +17,7 @@ import type { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { notFound } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { FR_DOCUMENT_NUMBER_PATTERN } from '@/mcp-server/tools/definitions/document-number.js';
+import { FR_DOCUMENT_NUMBER_PATTERN } from '@/services/federal-register/document-number.js';
 import type { CommentDetailResult, CommentListResult } from '@/services/regulations-gov/types.js';
 import { handlerContext } from '../helpers/handler-context.js';
 
@@ -288,6 +288,40 @@ describe('findCommentsTool', () => {
     );
   });
 
+  it.each([{ comments: [] }, { comments: listResult.comments }])(
+    'names list mode in the heading for %j',
+    async ({ comments }) => {
+      listComments.mockResolvedValue({ comments, totalCount: comments.length });
+      const result = await runToolContract(findCommentsTool, { docket_id: 'EPA-001' });
+      const { mode } = z.object({ mode: z.string() }).parse(result.structuredContent);
+      expect(mode).toBe('list');
+      expect(contentText(result).split('\n')[0]).toBe(
+        `**Comments on docket EPA-001** (${mode} mode)`,
+      );
+    },
+  );
+
+  it.each([true, false])(
+    'names detail mode in the heading (attachmentOnly %s)',
+    async (attachmentOnly) => {
+      const detail = {
+        ...attachmentOnlyDetail,
+        title: '*Test*',
+        attachmentOnly,
+        bodyText: attachmentOnly ? 'See attached' : 'Inline text',
+        attachments: attachmentOnly ? attachmentOnlyDetail.attachments : [],
+      };
+      getComment.mockResolvedValue(detail);
+      const result = await runToolContract(findCommentsTool, { comment_id: detail.commentId });
+      const { mode } = z.object({ mode: z.string() }).parse(result.structuredContent);
+      expect(result.structuredContent).toMatchObject({ ...detail, mode: 'detail' });
+      expect(contentText(result).split('\n')[0]).toBe(`**\\*Test\\*** (${mode} mode)`);
+      expect(contentText(result)).toContain(detail.bodyText);
+      if (attachmentOnly)
+        expect(contentText(result)).toContain('https://downloads.regulations.gov/x.pdf');
+    },
+  );
+
   it('keeps comment classification off both list surfaces', async () => {
     listComments.mockResolvedValue(listResult);
     const result = await runToolContract(findCommentsTool, { docket_id: 'EPA-HQ-OAR-2025-0194' });
@@ -340,6 +374,12 @@ describe('findCommentsTool', () => {
     const error = errorOf(result);
     expect(error.data?.reason).toBe('not_found');
     expect(error.message).toContain('2025-02345');
+    // 05-23745 resolves to FDA-1994-F-0027-0001 even though the FR omits its link.
+    const recovery = z.object({ hint: z.string() }).parse(error.data?.recovery);
+    for (const hint of [recovery.hint, contentText(result)]) {
+      expect(hint).toContain('fr_document_number');
+      expect(hint).not.toContain('has no Regulations.gov record');
+    }
     expect(listComments).not.toHaveBeenCalled();
   });
 
@@ -512,7 +552,7 @@ describe('findCommentsTool', () => {
       const error = errorOf(result);
       expect(error.data?.reason).toBe('not_found');
       expect(error.message).toContain(args.docket_id);
-      const hint = String((error.data?.recovery as { hint?: string })?.hint);
+      const { hint } = z.object({ hint: z.string() }).parse(error.data?.recovery);
       expect(hint).toMatch(/regulationsGovDocketId/);
       expect(hint).toMatch(/docketId from regulations_get_document/);
       expect(contentText(result)).toMatch(/^Recovery: .*regulationsGovDocketId/m);
@@ -825,6 +865,7 @@ describe('findCommentsTool', () => {
       ['search_term', { search_term: 'PFOA' }],
       ['posted_after', { posted_after: '2023-01-01' }],
       ['posted_before', { posted_before: '2023-01-01' }],
+      ['cursor', { cursor: '*' }],
     ])('rejects %s alongside comment_id with filter_requires_list_mode', async (name, filter) => {
       const result = await runToolContract(findCommentsTool, {
         comment_id: 'EPA-HQ-OW-2022-0114-1835',
@@ -894,6 +935,18 @@ describe('findCommentsTool', () => {
   });
 
   describe('paging surface', () => {
+    it('uses the normal page contract for a blank cursor', async () => {
+      listComments.mockResolvedValue({ totalCount: 26, comments: listResult.comments });
+      const result = await runToolContract(findCommentsTool, { docket_id: 'D', cursor: '  ' });
+      expect(result.structuredContent).toMatchObject({
+        totalCount: 26,
+        totalPages: 2,
+        nextPage: 2,
+      });
+      expect(result.structuredContent).not.toHaveProperty('nextCursor');
+      expect(contentText(result)).toContain('**Next page:** 2');
+    });
+
     it('returns a set that fits one page with no notice and no truncation', async () => {
       listComments.mockResolvedValue({ totalCount: 1, comments: listResult.comments });
       const result = await runToolContract(findCommentsTool, { docket_id: 'EPA-HQ-OAR-2025-0194' });
@@ -953,9 +1006,9 @@ describe('findCommentsTool', () => {
         cap: 1000,
         shown: 25,
       });
-      // Order: reachable count, then per_page, then the date windows and search_term.
+      // Keep the advice on page size before the cursor and narrower filters.
       expect(structured.notice).toBe(
-        'Only 1,000 of 1,608 comments are reachable: Regulations.gov serves 40 pages of 25. Raise per_page to 41 or more (max 250) to reach all 1,608. Or take the set one posted_after / posted_before window at a time, or narrow it with search_term, to bring the rest within reach.',
+        'Only 1,000 of 1,608 comments are reachable: Regulations.gov serves 40 pages of 25. Raise per_page to 41 or more (max 250) to reach all 1,608. Restart with cursor "*" and omit page to walk the same set in modification order. To narrow the set, use posted_after / posted_before or search_term.',
       );
       const text = contentText(result);
       expect(text).toContain('**Total pages:** 40');
@@ -1002,6 +1055,7 @@ describe('findCommentsTool', () => {
       expect(notice).toContain('10,000 of 12,000');
       expect(notice).not.toMatch(/raise per_page/i);
       expect(notice).toContain('posted_after');
+      expect(notice).toContain('cursor');
     });
 
     it('serves per_page past 250 at 250, and pages at the size it served', async () => {

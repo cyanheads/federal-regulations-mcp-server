@@ -7,7 +7,7 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { FR_DOCUMENT_NUMBER_PATTERN } from '@/mcp-server/tools/definitions/document-number.js';
+import { FR_DOCUMENT_NUMBER_PATTERN } from '@/services/federal-register/document-number.js';
 import type { FrDocumentDetail } from '@/services/federal-register/types.js';
 import { bestCpuMs, CPU_TIMED_TEST_TIMEOUT_MS, expectLinearGrowth } from '../helpers/cpu-time.js';
 import { handlerContext } from '../helpers/handler-context.js';
@@ -33,6 +33,9 @@ const detail: FrDocumentDetail = {
   effectiveOn: '2025-08-01',
   significant: true,
   presidential: null,
+  dispositionNotes: null,
+  corrections: null,
+  correctionOf: null,
   commentsCloseOn: null,
   commentPeriodOpen: null,
   agencies: [{ name: 'Environmental Protection Agency', slug: 'environmental-protection-agency' }],

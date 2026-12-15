@@ -17,10 +17,14 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
+import {
+  frDocumentNumber,
+  normalizeFrDocumentNumber,
+} from '@/services/federal-register/document-number.js';
+import { openCommentCursor } from '@/services/regulations-gov/comment-cursor.js';
 import { getRegulationsGovService } from '@/services/regulations-gov/regulations-gov-service.js';
 import type { ResolvedDocument } from '@/services/regulations-gov/types.js';
 import { isoDate } from './date-input.js';
-import { frDocumentNumber, normalizeFrDocumentNumber } from './document-number.js';
 import { escapePipes, formatAttachment, formatCount } from './format-utils.js';
 import { pageSpan, REGULATIONS_GOV_PAGE_CEILING, raisePerPageAdvice } from './paging.js';
 import { clampSize, joinNotices, perPageInput, type SizeLimit } from './size-limit.js';
@@ -68,7 +72,7 @@ const REGULATIONS_GOV_ID = /^[A-Za-z0-9_-]+$/;
  * not a Regulations.gov ID and keeps its own normalization.
  */
 function canonicalTarget(param: TargetParam, value: string): string {
-  if (param === 'fr_document_number') return value;
+  if (param === 'fr_document_number') return normalizeFrDocumentNumber(value);
   if (param === 'document_object_id' && OBJECT_ID.test(value)) return value.toLowerCase();
   return value.toUpperCase();
 }
@@ -106,72 +110,86 @@ function filterPhrase(filters: {
 export const findCommentsTool = tool('regulations_find_comments', {
   title: 'regulations_find_comments',
   description:
-    "Fetch public comments on a Federal Register document or a Regulations.gov docket — the unique corpus of what citizens and organizations actually submitted. Provide exactly one targeting parameter: docket_id (all comments in a docket, broadest), document_object_id (comments on one document, by its object ID or document ID), fr_document_number (convenience — resolves the FR number to the Regulations.gov document carrying it), or comment_id (one comment's full detail and attachments). A list narrows by comment text with search_term (each hit then carries the matching passages) and by posted date with posted_after/posted_before. The list endpoint returns no body text or attachment info — call with comment_id to read the body, upstream submission classification and attachment download URLs. When attachments exist and the body is empty or just a cover note, attachmentOnly is true. Requires REGULATIONS_GOV_API_KEY (free at https://api.data.gov/signup/).",
+    "Fetch public comments on a Federal Register document or a Regulations.gov docket. Provide exactly one target: docket_id (all comments in a docket), document_object_id (one document by object ID or document ID), fr_document_number (resolves the FR number to its Regulations.gov document), or comment_id (one comment's full detail and attachments). Filter lists by search_term for matching passages and posted_after/posted_before for posted dates. Lists default to newest posted first and omit full bodies and attachment details. Use cursor to walk beyond 40 pages in modification order. Call with comment_id to read the body, submission classification and attachment download URLs. When attachments exist and the body is empty or just a cover note, attachmentOnly is true. Requires REGULATIONS_GOV_API_KEY (free at https://api.data.gov/signup/).",
   annotations: { readOnlyHint: true, openWorldHint: true },
-  input: z.object({
-    docket_id: z
-      .string()
-      .optional()
-      .describe(
-        'Fetch all comments in a docket by Regulations.gov docket ID (e.g. "EPA-HQ-OAR-2025-0194") — regulationsGovDocketId on a regulations_search_rules or regulations_list_open_comments row, or docketId from regulations_get_document, not an entry of the printed docketIds. Broadest scope. Exactly one of docket_id / document_object_id / fr_document_number / comment_id is required — supplying two is rejected, not resolved by precedence.',
-      ),
-    document_object_id: z
-      .string()
-      .optional()
-      .describe(
-        'Fetch comments on one specific Regulations.gov document, by either handle: its object ID, 16 hex characters (e.g. "0900006485883ec6", the objectId in regulations_get_docket\'s documents), or its document ID (e.g. "EPA-HQ-OW-2022-0114-0027", the regulationsGovDocumentId from regulations_get_document). Comments usually attach to the docket\'s primary (proposed-rule) document. Mutually exclusive with the other three targeting parameters.',
-      ),
-    fr_document_number: z
-      .union([
-        z.literal(''),
-        frDocumentNumber().describe(
-          'Federal Register document number (e.g. "2023-05471", "E9-25990", or with a leading "FR Doc." / "FR Doc No:" prefix).',
+  input: z
+    .object({
+      docket_id: z
+        .string()
+        .optional()
+        .describe(
+          'Fetch all comments in a docket by Regulations.gov docket ID (e.g. "EPA-HQ-OAR-2025-0194") — regulationsGovDocketId on a regulations_search_rules or regulations_list_open_comments row, or docketId from regulations_get_document, not an entry of the printed docketIds. Broadest scope. Exactly one of docket_id / document_object_id / fr_document_number / comment_id is required — supplying two is rejected, not resolved by precedence.',
         ),
-      ])
-      .optional()
-      .describe(
-        'Convenience: fetch comments on the Regulations.gov document carrying a Federal Register number (e.g. "2023-05471"; older numbers like "E9-25990" and leading printed prefixes such as "FR Doc." or "FR Doc No:" are accepted too). A Regulations.gov document ID ("EPA-HQ-OW-2022-0114-0027") is not an FR number; pass it as document_object_id. Saves a get_document → get_docket hop. A document that is not on Regulations.gov — a presidential document, for one — answers not_found. Mutually exclusive with the other three targeting parameters.',
+      document_object_id: z
+        .string()
+        .optional()
+        .describe(
+          'Fetch comments on one specific Regulations.gov document, by either handle: its object ID, 16 hex characters (e.g. "0900006485883ec6", the objectId in regulations_get_docket\'s documents), or its document ID (e.g. "EPA-HQ-OW-2022-0114-0027", the regulationsGovDocumentId from regulations_get_document). Comments usually attach to the docket\'s primary (proposed-rule) document. Mutually exclusive with the other three targeting parameters.',
+        ),
+      fr_document_number: z
+        .union([
+          z.literal(''),
+          frDocumentNumber().describe(
+            'Federal Register document number (e.g. "2023-05471", "E9-25990", or with a leading "FR Doc." / "FR Doc No:" prefix).',
+          ),
+        ])
+        .optional()
+        .describe(
+          'Convenience: fetch comments on the Regulations.gov document carrying a Federal Register number (e.g. "2023-05471"; older numbers like "E9-25990" and leading printed prefixes such as "FR Doc." or "FR Doc No:" are accepted too). A Regulations.gov document ID ("EPA-HQ-OW-2022-0114-0027") is not an FR number; pass it as document_object_id. Saves a get_document → get_docket hop. A document that is not on Regulations.gov — a presidential document, for one — answers not_found. Mutually exclusive with the other three targeting parameters.',
+        ),
+      comment_id: z
+        .string()
+        .optional()
+        .describe(
+          'Fetch one comment\'s full detail and attachments by its Regulations.gov comment ID (e.g. "EPA-HQ-OAR-2025-0194-31102"). Use to read a single comment\'s body after finding it in a list. Mutually exclusive with the other three targeting parameters — pass it alone, not alongside the docket it came from — and takes none of the list filters.',
+        ),
+      search_term: z
+        .string()
+        .optional()
+        .describe(
+          'List mode: keep only comments whose text matches, as Regulations.gov full-text search reads it — stemmed, so "flaring" also matches "flare" and "flares". Each hit then carries highlightedContent, the passages that matched.',
+        ),
+      posted_after: z
+        .union([z.literal(''), isoDate()])
+        .optional()
+        .describe(
+          'List mode: earliest posted date, inclusive, ISO 8601 (YYYY-MM-DD), a real calendar day. Repeat it on every cursor call.',
+        ),
+      posted_before: z
+        .union([z.literal(''), isoDate()])
+        .optional()
+        .describe(
+          'List mode: latest posted date, inclusive, ISO 8601 (YYYY-MM-DD), a real calendar day. The same date as posted_after selects that one day.',
+        ),
+      per_page: perPageInput(
+        PER_PAGE,
+        (bounds) =>
+          `Comments per page (${bounds}). Keep the same effective size throughout a cursor walk.`,
       ),
-    comment_id: z
-      .string()
-      .optional()
-      .describe(
-        'Fetch one comment\'s full detail and attachments by its Regulations.gov comment ID (e.g. "EPA-HQ-OAR-2025-0194-31102"). Use to read a single comment\'s body after finding it in a list. Mutually exclusive with the other three targeting parameters — pass it alone, not alongside the docket it came from — and takes none of the list filters.',
-      ),
-    search_term: z
-      .string()
-      .optional()
-      .describe(
-        'List mode: keep only comments whose text matches, as Regulations.gov full-text search reads it — stemmed, so "flaring" also matches "flare" and "flares". Each hit then carries highlightedContent, the passages that matched.',
-      ),
-    posted_after: z
-      .union([z.literal(''), isoDate()])
-      .optional()
-      .describe(
-        'List mode: earliest posted date, inclusive, ISO 8601 (YYYY-MM-DD), a real calendar day. Pair with posted_before to take a high-volume set one window at a time.',
-      ),
-    posted_before: z
-      .union([z.literal(''), isoDate()])
-      .optional()
-      .describe(
-        'List mode: latest posted date, inclusive, ISO 8601 (YYYY-MM-DD), a real calendar day. The same date as posted_after selects that one day.',
-      ),
-    per_page: perPageInput(
-      PER_PAGE,
-      (bounds) =>
-        `Comments per page (${bounds}). Regulations.gov requires a minimum page size of 5.`,
+      cursor: z
+        .string()
+        .optional()
+        .describe(
+          'List mode only. Start with "*" then pass nextCursor unchanged with the same target, filters and per_page. Each call reads one page sorted by lastModifiedDate then documentId. Overlap can leave a short or empty page. Continue while nextCursor is present. Edits during a walk can cause skips or duplicates. Blank means ordinary paging.',
+        ),
+      page: z
+        .number()
+        .int()
+        .min(1)
+        .meta({ maximum: REGULATIONS_GOV_PAGE_CEILING })
+        .optional()
+        .default(1)
+        .describe(
+          'Page number (1–40, default 1) for newest-posted order. Use totalPages and nextPage up to 40 pages (10,000 comments at per_page 250). With cursor, omit page or use 1.',
+        ),
+    })
+    .refine(
+      (input) => Boolean(input.cursor?.trim()) || input.page <= REGULATIONS_GOV_PAGE_CEILING,
+      {
+        path: ['page'],
+        message: `page must be at most ${REGULATIONS_GOV_PAGE_CEILING}.`,
+      },
     ),
-    page: z
-      .number()
-      .int()
-      .min(1)
-      .max(REGULATIONS_GOV_PAGE_CEILING)
-      .optional()
-      .default(1)
-      .describe(
-        'Page number (1–40, default 1). Regulations.gov serves 40 pages, so a list reaches 40 × per_page comments (10,000 at per_page 250); totalPages and nextPage in the response say how far this one goes. To reach past that, take the set one posted_after/posted_before window at a time.',
-      ),
-  }),
   output: z.object({
     mode: z.enum(['list', 'detail']).describe('Which mode produced this result.'),
     // --- list mode ---
@@ -311,43 +329,49 @@ export const findCommentsTool = tool('regulations_find_comments', {
       .describe('Reason the comment is restricted, or null (detail mode).'),
   }),
   enrichment: {
-    totalCount: z.number().optional().describe('Total comments matching the target (list mode).'),
+    totalCount: z
+      .number()
+      .optional()
+      .describe('Total comments matching the target (initial count for cursor walks).'),
+    nextCursor: z
+      .string()
+      .optional()
+      .describe('Pass as cursor with the same list inputs to continue, even after an empty page.'),
     totalPages: z
       .number()
       .optional()
       .describe(
-        'Pages of comments at this per_page, at most the 40 Regulations.gov serves; 0 when none matched (list mode).',
+        'Ordinary lists only. Pages at this per_page, at most the 40 Regulations.gov serves, or 0 when none matched.',
       ),
     nextPage: z
       .number()
       .optional()
-      .describe(
-        'Page to request next — present only when a later page holds comments (list mode).',
-      ),
+      .describe('Next page in an ordinary list, present only when a later page holds comments.'),
     truncated: z
       .boolean()
       .optional()
       .describe(
-        'True when more comments matched than 40 pages reach at this per_page, so some are on no page — set on every page of such a set (list mode).',
+        'True when ordinary paging cannot reach all matches, or a cursor walk stopped with incomplete coverage.',
       ),
-    shown: z.number().optional().describe('Comments returned on this page (list mode).'),
+    shown: z.number().optional().describe('Comments on this page of a truncated ordinary list.'),
     cap: z
       .number()
       .optional()
       .describe(
-        'The most comments 40 pages reach at this per_page (40 × per_page); set with truncated (list mode).',
+        'Reachable comments (40 × per_page) when ordinary paging is truncated. Omitted for cursor walks.',
       ),
     notice: z
       .string()
       .optional()
       .describe(
-        'Guidance — per_page above its ceiling, no comments matched, the page is past the end, comments lie beyond the last page, or the substance of a comment is in its attachments.',
+        'Guidance when per_page exceeds its ceiling, no comments matched, a page is past the end, paging or a cursor cannot reach every comment, or a comment’s substance is in its attachments.',
       ),
   },
   enrichmentTrailer: {
     notice: { render: (value) => (value === undefined ? '' : `> ${escapeMarkdownInline(value)}`) },
     totalPages: { label: 'Total pages' },
     nextPage: { label: 'Next page' },
+    nextCursor: { render: (value) => (value === undefined ? '' : `**Next cursor:** \`${value}\``) },
   },
   errors: [
     {
@@ -374,9 +398,24 @@ export const findCommentsTool = tool('regulations_find_comments', {
     {
       reason: 'filter_requires_list_mode',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'search_term, posted_after, or posted_before was given with comment_id, which reads one comment and takes no filters.',
+      when: 'search_term, posted_after, posted_before or cursor was given with comment_id, which takes no list filters.',
       recovery:
         'Drop the filters to read the comment by comment_id, or replace comment_id with docket_id, document_object_id, or fr_document_number to list the comments the filters match.',
+    },
+    {
+      reason: 'invalid_cursor',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The cursor is malformed, belongs to another query or page size, or accompanies page above 1.',
+      recovery:
+        'Omit page and repeat the same target, filters and per_page with the previous nextCursor as cursor, or restart with cursor "*".',
+    },
+    {
+      reason: 'cursor_unavailable',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Regulations.gov rejected the cursor query or returned inconsistent or missing boundary data.',
+      recovery:
+        'Restart with cursor "*" or omit cursor and narrow the posted-date range for page navigation.',
+      thrownBy: 'service',
     },
     {
       reason: 'date_range_inverted',
@@ -390,7 +429,7 @@ export const findCommentsTool = tool('regulations_find_comments', {
       code: JsonRpcErrorCode.NotFound,
       when: 'The target docket, document, or comment does not exist on Regulations.gov (a docket_id that lists no comments is looked up to tell), or no Regulations.gov document carries the FR number.',
       recovery:
-        'Verify the ID or number — a document ID looks like "EPA-HQ-OW-2022-0114-0027", an object ID like "0900006485883ec6", and a docket ID ("EPA-HQ-OW-2022-0114") goes in docket_id. An FR document that regulations_get_document shows with no regulationsGovDocumentId has no Regulations.gov record; when it names a docketId, list that docket with docket_id instead.',
+        'Verify the ID or number — a document ID looks like "EPA-HQ-OW-2022-0114-0027", an object ID like "0900006485883ec6", and a docket ID ("EPA-HQ-OW-2022-0114") goes in docket_id. A missing regulationsGovDocumentId from regulations_get_document leaves coverage unknown. If fr_document_number finds no match and the document names a docketId, list that docket with docket_id instead.',
     },
     {
       reason: 'rate_limited',
@@ -450,7 +489,9 @@ export const findCommentsTool = tool('regulations_find_comments', {
       postedAfter: input.posted_after || undefined,
       postedBefore: input.posted_before || undefined,
     };
+    const token = input.cursor?.trim() || undefined;
     const activeFilters = Object.entries({
+      cursor: targetParam === 'comment_id' ? token : undefined,
       search_term: filters.searchTerm,
       posted_after: filters.postedAfter,
       posted_before: filters.postedBefore,
@@ -486,6 +527,17 @@ export const findCommentsTool = tool('regulations_find_comments', {
      * List mode: turn the one target into an upstream filter. A document named
      * by ID or FR number resolves first, and keeps its docket for the empty notice.
      */
+    const size = clampSize(input.per_page, PER_PAGE, 'regulations_find_comments', ctx);
+    const perPage = size.value;
+    const cursor = token
+      ? openCommentCursor(
+          token,
+          JSON.stringify([targetParam, targetValue, filters, perPage]),
+          REGULATIONS_GOV_PAGE_CEILING,
+        )
+      : undefined;
+    if (cursor === null || (cursor && input.page !== 1)) throw ctx.fail('invalid_cursor');
+
     let commentOnId: string | undefined;
     let resolved: ResolvedDocument | undefined;
     let base: string;
@@ -499,7 +551,7 @@ export const findCommentsTool = tool('regulations_find_comments', {
         base = `Regulations.gov document ${resolved.documentId}`;
       }
     } else if (targetParam === 'fr_document_number') {
-      const number = normalizeFrDocumentNumber(targetValue);
+      const number = targetValue;
       const found = await service.resolveFrDocument(number, ctx);
       if (!found) {
         throw ctx.fail(
@@ -517,12 +569,11 @@ export const findCommentsTool = tool('regulations_find_comments', {
     const narrowing = filterPhrase(filters);
     const target = narrowing ? `${base} ${narrowing}` : base;
 
-    const size = clampSize(input.per_page, PER_PAGE, 'regulations_find_comments', ctx);
-    const perPage = size.value;
     const result = await service.listComments(
       {
         filter: commentOnId ? { commentOnId } : { docketId: targetValue },
         ...filters,
+        cursor,
         perPage,
         page: input.page,
       },
@@ -547,10 +598,12 @@ export const findCommentsTool = tool('regulations_find_comments', {
       ceiling: REGULATIONS_GOV_PAGE_CEILING,
     });
     ctx.enrich.total(total);
-    ctx.enrich({
-      totalPages: span.totalPages,
-      ...(span.nextPage !== undefined && { nextPage: span.nextPage }),
-    });
+    if (!cursor) {
+      ctx.enrich({
+        totalPages: span.totalPages,
+        ...(span.nextPage !== undefined && { nextPage: span.nextPage }),
+      });
+    }
 
     if (total === 0) {
       const loosen =
@@ -568,6 +621,20 @@ export const findCommentsTool = tool('regulations_find_comments', {
       ctx.enrich.notice(
         joinNotices(size.notice, `No comments found for ${target}.`, loosen, widen),
       );
+    } else if (cursor) {
+      if (result.nextCursor) ctx.enrich({ nextCursor: result.nextCursor });
+      if (result.stalled) {
+        ctx.enrich({ truncated: true });
+        ctx.enrich.notice(
+          joinNotices(
+            size.notice,
+            `Incomplete coverage. One modification second fills all ${REGULATIONS_GOV_PAGE_CEILING} pages, so the cursor cannot advance.`,
+            perPage < PER_PAGE.max
+              ? `Restart with cursor "*" and per_page ${PER_PAGE.max}.`
+              : undefined,
+          ),
+        );
+      }
     } else if (span.pastEnd) {
       ctx.enrich.notice(
         joinNotices(
@@ -586,7 +653,7 @@ export const findCommentsTool = tool('regulations_find_comments', {
         size.notice,
         `Only ${formatCount(span.reachable)} of ${formatCount(total)} comments are reachable: Regulations.gov serves ${REGULATIONS_GOV_PAGE_CEILING} pages of ${perPage}.`,
         raise,
-        `${raise ? 'Or take' : 'Take'} the set one posted_after / posted_before window at a time, or narrow it with search_term, to bring the rest within reach.`,
+        'Restart with cursor "*" and omit page to walk the same set in modification order. To narrow the set, use posted_after / posted_before or search_term.',
       ]
         .filter(Boolean)
         .join(' ');
@@ -603,7 +670,9 @@ export const findCommentsTool = tool('regulations_find_comments', {
     // detail keys on the top-level commentId and list keys on comments[].
     if (result.commentId !== undefined) {
       const attachments = result.attachments ?? [];
-      lines.push(`**${escapeMarkdownInline(result.title ?? '(untitled comment)')}**`);
+      lines.push(
+        `**${escapeMarkdownInline(result.title ?? '(untitled comment)')}** (${result.mode} mode)`,
+      );
       lines.push(
         `Comment \`${result.commentId ?? '—'}\` · posted ${result.postedDate ?? '—'} · received ${result.receivedDate ?? '—'} · postmarked ${result.postmarkDate ?? '—'}`,
       );
@@ -636,7 +705,9 @@ export const findCommentsTool = tool('regulations_find_comments', {
     }
 
     if (result.comments !== undefined) {
-      lines.push(`**Comments on ${escapeMarkdownInline(result.target ?? 'target')}**`);
+      lines.push(
+        `**Comments on ${escapeMarkdownInline(result.target ?? 'target')}** (${result.mode} mode)`,
+      );
       lines.push('');
       lines.push(
         '| Commenter | Type | Posted | Agency | Object ID | Comment ID (→ comment_id for body) |',

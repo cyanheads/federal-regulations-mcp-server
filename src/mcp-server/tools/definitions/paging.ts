@@ -8,10 +8,13 @@
  * @module mcp-server/tools/definitions/paging
  */
 
+import { FR_MAX_ITEMS } from '@/services/federal-register/types.js';
 import { formatCount } from './format-utils.js';
 
-/** The last page the Federal Register serves; past it, `/documents.json` silently re-serves page 1. */
-export const FEDERAL_REGISTER_PAGE_CEILING = 50;
+/** The Federal Register rejects a page whose requested end exceeds its item limit. */
+export function federalRegisterPageCeiling(perPage: number): number {
+  return Math.floor(FR_MAX_ITEMS / perPage);
+}
 
 /** The last page Regulations.gov serves; `page[number]=41` is an HTTP 400. */
 export const REGULATIONS_GOV_PAGE_CEILING = 40;

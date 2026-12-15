@@ -124,6 +124,32 @@ afterEach(() => http.reset());
 afterAll(() => http.restore());
 
 describe('regulations_search_rules citation resolution', () => {
+  it('keeps disposition notes and correction links on a local citation page', async () => {
+    const url = 'https://www.federalregister.gov/api/v1/documents/C1-2026-23530';
+    const row = {
+      ...doc('2026-23530', '2026-11-18', 74090, 74091),
+      corrections: [url],
+      disposition_notes: 'See: EO 12250',
+    };
+    serveDays({ '2026-11-18': [row] });
+    const cite = { citation: '91 FR 74090', citation_date: '2026-11-18', per_page: 500 };
+    const result = await runToolContract(searchRulesTool, cite);
+    expect(result.structuredContent).toMatchObject({
+      results: [
+        {
+          dispositionNotes: 'See: EO 12250',
+          corrections: [{ url, documentNumber: 'C1-2026-23530' }],
+        },
+      ],
+    });
+    expect(text(result)).toContain('See: EO 12250');
+    expect(text(result)).toContain(url);
+    expect(http.calls).toHaveLength(1);
+    const past = await runToolContract(searchRulesTool, { ...cite, page: 51 });
+    expect(past.structuredContent).toMatchObject({ results: [], totalPages: 1 });
+    expect(text(past)).toContain('last page is 1');
+  });
+
   it('resolves a source-note cite to the document printed on that page, on both surfaces', async () => {
     serveDays({ '2024-06-11': june11 });
     const result = await runToolContract(searchRulesTool, {

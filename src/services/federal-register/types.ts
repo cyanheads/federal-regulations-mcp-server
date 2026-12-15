@@ -7,6 +7,9 @@
 
 import type { AgencyRewrite } from './agency-resolver.js';
 
+/** The Federal Register caps counts and the requested page × per_page at this many items. */
+export const FR_MAX_ITEMS = 10_000;
+
 /** A title + part reference into the CFR, the handle into eCFR tools. */
 export interface CfrReference {
   part: string;
@@ -52,7 +55,10 @@ export interface RawFrDocument {
   /** The Regulations.gov page for submitting a comment; dropped once a period closes. */
   comment_url?: string | null;
   comments_close_on?: string | null;
+  correction_of?: string | null;
+  corrections?: string[] | null;
   dates?: string | null;
+  disposition_notes?: string | null;
   docket_ids?: string[] | null;
   document_number?: string;
   effective_on?: string | null;
@@ -119,6 +125,19 @@ export interface FrPresidential {
   type: string | null;
 }
 
+/** A Federal Register API link, with the document number when the URL identifies one. */
+export interface FrDocumentLink {
+  documentNumber: string | null;
+  url: string;
+}
+
+/** The Federal Register's subsequent treatment, without inferring legal status. */
+export interface FrDocumentTreatment {
+  correctionOf: FrDocumentLink | null;
+  corrections: FrDocumentLink[] | null;
+  dispositionNotes: string | null;
+}
+
 /** Significance and presidential-document facts every document view carries. */
 export interface FrDocumentClass {
   /** Null unless the document is a presidential document. */
@@ -128,7 +147,11 @@ export interface FrDocumentClass {
 }
 
 /** Normalized search-result row. */
-export interface FrSearchResult extends RegulationsGovHandles, FrPrintedPages, FrDocumentClass {
+export interface FrSearchResult
+  extends RegulationsGovHandles,
+    FrPrintedPages,
+    FrDocumentClass,
+    FrDocumentTreatment {
   abstract: string | null;
   agencies: FrAgency[];
   cfrReferences: CfrReference[];
@@ -180,6 +203,7 @@ export interface FrCitationResponse extends AgencyResolution {
 export interface FrDocumentDetail
   extends FrPrintedPages,
     FrDocumentClass,
+    FrDocumentTreatment,
     Omit<RegulationsGovHandles, 'regulationsGovDocketId'> {
   abstract: string | null;
   action: string | null;
@@ -218,22 +242,26 @@ export interface FrDocumentDetail
 /** Normalized open-comment-window row. */
 export interface OpenCommentRule extends RegulationsGovHandles {
   agencies: FrAgency[];
+  cfrReferences: CfrReference[];
   commentsCloseOn: string;
   docketIds: string[];
   documentNumber: string;
   publicationDate: string;
+  significant: boolean | null;
   title: string;
   type: string;
 }
 
 /**
- * The whole open-comment window, sorted by close date then document number.
+ * The matching open-comment window, sorted by close date then document number.
  * `truncated` is set when the Federal Register reported its 10,000-item maximum,
- * so the window holds only the 10,000 most recently published matches.
+ * before any local significance filter.
  */
 export interface OpenCommentsResponse extends AgencyResolution {
   results: OpenCommentRule[];
   truncated: boolean;
+  /** Distinct fetched documents excluded for lack of a significance determination. */
+  undeterminedCount?: number;
 }
 
 /** Result orders the Federal Register documents endpoint accepts. */
@@ -304,6 +332,7 @@ export interface OpenCommentsParams {
   agencies?: string[] | undefined;
   closingBefore?: string | undefined;
   query?: string | undefined;
+  significant?: boolean | undefined;
   types: readonly OpenCommentType[];
 }
 
@@ -353,8 +382,9 @@ export interface FrPublicInspectionParams {
 
 /** Normalized public-inspection list response (full daily list, filtered/paged locally). */
 export interface FrPublicInspectionResponse extends AgencyResolution {
+  /** Expanded slugs, or direct slugs only when the catalog could not be used. */
+  agencyFilter?: { slugs: ReadonlySet<string>; fallback?: 'disabled' | 'unavailable' };
   regularFilingsUpdatedAt: string | null;
-  resolvedAgencies?: string[] | undefined;
   results: FrPublicInspectionDocument[];
   specialFilingsUpdatedAt: string | null;
 }

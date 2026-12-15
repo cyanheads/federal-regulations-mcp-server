@@ -18,7 +18,7 @@ import { escapePipes, formatAgencies, formatCount } from './format-utils.js';
 import { clampSize, joinNotices, perPageInput, type SizeLimit } from './size-limit.js';
 
 /** per_page bounds; pages are sliced locally from the daily list. */
-const PER_PAGE: SizeLimit = { name: 'per_page', min: 1, max: 100, default: 20 };
+const PER_PAGE: SizeLimit = { name: 'per_page', min: 1, max: 1500, default: 20 };
 
 /** Map tool type codes to the labels the Federal Register public-inspection API emits. */
 const TYPE_LABELS = {
@@ -50,7 +50,7 @@ export const listPublicInspectionTool = tool('regulations_list_public_inspection
       .array(z.string())
       .optional()
       .describe(
-        'Federal Register agency slugs such as "environmental-protection-agency". By default, exact catalog names and acronyms such as "EPA" also resolve case-insensitively. A shared acronym resolves only when it has a sole top-level match. Matched locally against agencies[].slug.',
+        'Match any listed agency or its sub-agencies at any depth. Pass Federal Register slugs, exact names or acronyms such as "EPA" (case-insensitive). Unknown values and shared acronyms without a sole top-level match fail with invalid_filter. If catalog lookup is disabled or unavailable, only direct slug matches count.',
       ),
     type: z
       .array(z.enum(['PRORULE', 'RULE', 'NOTICE', 'PRESDOCU']))
@@ -165,7 +165,7 @@ export const listPublicInspectionTool = tool('regulations_list_public_inspection
       .string()
       .optional()
       .describe(
-        'Agency filter rewrites and guidance when per_page was above its ceiling, the day has no filings, filters narrowed the day to zero, or the page is past the end.',
+        'Agency rewrites, incomplete coverage and unchecked values on direct slug fallback, and guidance for clamped per_page, empty results or pages past the end.',
       ),
   },
   enrichmentTrailer: {
@@ -184,9 +184,9 @@ export const listPublicInspectionTool = tool('regulations_list_public_inspection
     {
       reason: 'invalid_filter',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'An agency acronym matched multiple agencies without a unique top-level match.',
+      when: 'An agency was unknown or its acronym had multiple matches without a unique top-level match.',
       recovery:
-        'Pass one of the candidate Federal Register agency slugs in lowercase kebab-case (e.g. "environmental-protection-agency"; read one off agencies[].slug in a result).',
+        'Correct each unknown agency using a Federal Register slug such as "environmental-protection-agency". For an ambiguous acronym, choose one of its listed slugs.',
       severity: 'notice',
       thrownBy: 'service',
     },
@@ -203,9 +203,18 @@ export const listPublicInspectionTool = tool('regulations_list_public_inspection
     const allowedTypes = input.type?.length
       ? new Set<string>(input.type.map((code) => TYPE_LABELS[code]))
       : undefined;
-    const agencySlugs = agencies
-      ? new Set((day.resolvedAgencies ?? agencies).map((s) => s.toLowerCase()))
-      : undefined;
+    const agencySlugs = day.agencyFilter?.slugs;
+    let fallbackNotice: string | undefined;
+    if (day.agencyFilter?.fallback && agencies) {
+      const listed = new Set<string>();
+      for (const row of day.results) {
+        for (const { slug } of row.agencies) if (slug) listed.add(slug.toLowerCase());
+      }
+      const unchecked = agencies.filter((value) => !listed.has(value.toLowerCase()));
+      fallbackNotice = `Agency catalog lookup was ${day.agencyFilter.fallback}. Only direct slug matches are shown. Sub-agencies were not included automatically.`;
+      if (unchecked.length)
+        fallbackNotice += ` Unchecked values with no direct match on the full list: ${unchecked.map((value) => `"${value}"`).join(', ')}.`;
+    }
     const expectedFiling =
       input.special_filing === undefined ? undefined : input.special_filing ? 'special' : 'regular';
     const queryWords = input.query?.trim().toLowerCase().split(/\s+/).filter(Boolean) ?? [];
@@ -255,7 +264,7 @@ export const listPublicInspectionTool = tool('regulations_list_public_inspection
       'regulations_list_public_inspection',
       ctx,
     );
-    const notice = joinNotices(size.notice, listNotice, rewriteNotice);
+    const notice = joinNotices(size.notice, listNotice, rewriteNotice, fallbackNotice);
     if (notice) ctx.enrich.notice(notice);
 
     return {

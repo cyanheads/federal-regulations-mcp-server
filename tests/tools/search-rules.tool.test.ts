@@ -1,7 +1,7 @@
 /**
  * @fileoverview Tests for regulations_search_rules — headline search path,
  * empty-result notice, the paging contract on both surfaces (totalPages,
- * nextPage, the past-end page, truncation past 50 pages), date_range_inverted,
+ * nextPage, the past-end page, truncation at the item limit), date_range_inverted,
  * and format() completeness. The FederalRegisterService accessor is mocked.
  * @module tests/tools/search-rules.tool.test
  */
@@ -40,13 +40,22 @@ const sampleRow = {
   effectiveOn: null,
   significant: null,
   presidential: null,
+  dispositionNotes: null,
+  corrections: null,
+  correctionOf: null,
   htmlUrl: 'https://www.federalregister.gov/d/2025-14555',
 };
 
 describe('searchRulesTool', () => {
   beforeEach(() => searchFn.mockReset());
 
-  it('rejects the Federal Register per_page=1 quirk and accepts the minimum of 2', () => {
+  it('sends the default page size and newest-first order when browsing by page', async () => {
+    searchFn.mockResolvedValue({ totalCount: 100, results: [sampleRow] });
+    await runToolContract(searchRulesTool, { page: 2 });
+    expect(searchFn.mock.calls[0]![0]).toMatchObject({ page: 2, perPage: 20, order: 'newest' });
+  });
+
+  it('enforces the server minimum of 2', () => {
     expect(searchRulesTool.input.safeParse({ per_page: 1 }).success).toBe(false);
     expect(searchRulesTool.input.parse({ per_page: 2 }).per_page).toBe(2);
   });
@@ -77,7 +86,7 @@ describe('searchRulesTool', () => {
 
   it('discloses truncation when matches exceed the FR navigation ceiling', async () => {
     searchFn.mockResolvedValue({
-      totalCount: 8000,
+      totalCount: 10_000,
       results: [sampleRow],
     } satisfies FrSearchResponse);
     const ctx = handlerContext(searchRulesTool);
@@ -86,7 +95,7 @@ describe('searchRulesTool', () => {
 
     const enr = getEnrichment(ctx);
     expect(enr.truncated).toBe(true);
-    expect(enr.cap).toBe(5000);
+    expect(enr.cap).toBe(10_000);
   });
 
   it('does not set truncation fields on a non-truncated result (avoids -32007)', async () => {
@@ -269,35 +278,20 @@ describe('searchRulesTool', () => {
       expect(text).not.toContain('**Next page:**');
     });
 
-    it('flags a set larger than 50 pages at the default per_page as truncated, naming what is reachable', async () => {
-      // Live: "drinking water" final rules — 4,429 matches; 50 pages × 20 reach 1,000.
-      searchFn.mockResolvedValue({
-        totalCount: 4429,
-        results: rows(20),
-      } satisfies FrSearchResponse);
+    it('serves all 222 pages of the historical 4,429-match search at the default size', async () => {
+      searchFn.mockResolvedValue({ totalCount: 4429, results: rows(20) });
       const result = await runToolContract(searchRulesTool, {
         query: 'drinking water',
         type: ['RULE'],
       });
-      const structured = result.structuredContent as Record<string, unknown>;
-      expect(structured).toMatchObject({
-        truncated: true,
-        totalPages: 50,
-        nextPage: 2,
-        cap: 1000,
-        shown: 20,
-      });
-      // Order: reachable count, then per_page, then the narrowing filters.
-      expect(structured.notice).toBe(
-        '4,429 documents matched, but the Federal Register serves 50 pages, so only the first 1,000 are reachable at per_page 20. Raise per_page to 89 or more (max 100) to reach all 4,429. Or narrow with published_after / published_before (or type, agencies, query, cfr_title / cfr_part, docket_id, rin, significant, effective_after / effective_before; for presidential documents, president, presidential_document_type, signed_after / signed_before) to bring the rest within reach.',
-      );
-      const text = contentText(result);
-      expect(text).toContain('**Total pages:** 50');
-      expect(text).toContain('**Next page:** 2');
-      expect(text).toContain('**truncated:** true');
+      expect(result.structuredContent).toMatchObject({ totalPages: 222, nextPage: 2 });
+      expect(result.structuredContent).not.toHaveProperty('truncated');
+      expect(contentText(result)).toContain('**Total pages:** 222');
+      expect(contentText(result)).toContain('**Next page:** 2');
+      expect(contentText(result)).not.toContain('**truncated:**');
     });
 
-    it('does not flag truncation when a larger per_page brings every match within 50 pages', async () => {
+    it('counts the same matches at 100 per page', async () => {
       searchFn.mockResolvedValue({
         totalCount: 4429,
         results: rows(100),
@@ -331,63 +325,76 @@ describe('searchRulesTool', () => {
       expect((structured.results as unknown[]).length).toBe(29);
     });
 
-    it('stops per_page advice at its maximum and notes the Federal Register count cap', async () => {
-      searchFn.mockResolvedValue({
-        totalCount: 10_000,
-        results: rows(100),
-      } satisfies FrSearchResponse);
-      const result = await runToolContract(searchRulesTool, { per_page: 100, page: 50 });
-      const structured = result.structuredContent as Record<string, unknown>;
-      expect(structured).toMatchObject({ truncated: true, totalPages: 50, cap: 5000 });
-      expect(structured).not.toHaveProperty('nextPage');
-      expect(structured.notice).toBe(
-        'At least 10,000 documents matched (the Federal Register stops counting at 10,000), but it serves 50 pages, so only the first 5,000 are reachable at per_page 100. Narrow with published_after / published_before (or type, agencies, query, cfr_title / cfr_part, docket_id, rin, significant, effective_after / effective_before; for presidential documents, president, presidential_document_type, signed_after / signed_before) to bring the rest within reach.',
-      );
-      // Live: an unfiltered search reports count 10,000. A capped count is a
-      // floor, so no surface may state it as the number of matches.
-      expect(contentText(result)).not.toMatch(/(?<!least )10,000 documents matched/);
-    });
+    it.each([
+      [50, 20, 500, 51],
+      [51, 20, 500, 52],
+      [500, 20, 500, undefined],
+      [21, 100, 100, 22],
+      [3333, 3, 3333, undefined],
+      [5000, 2, 5000, undefined],
+    ] as const)(
+      'serves page %i at %i with a lower bound count',
+      async (page, per_page, totalPages, next) => {
+        searchFn.mockResolvedValue({ totalCount: 10_000, results: rows(per_page) });
+        const result = await runToolContract(searchRulesTool, { per_page, page });
+        expect(searchFn.mock.calls[0]![0]).toMatchObject({ perPage: per_page, page });
+        expect(result.structuredContent).toMatchObject({
+          totalPages,
+          truncated: true,
+          cap: per_page === 3 ? 9999 : 10_000,
+          shown: per_page,
+          notice: expect.stringContaining('At least 10,000 documents matched'),
+        });
+        const text = contentText(result);
+        expect(text).toContain('**truncated:** true');
+        expect(text).toContain('Narrow with published_after / published_before');
+        expect(text).not.toMatch(/Raise per_page|(?<!least )10,000 documents matched/);
+        if (next) {
+          expect(result.structuredContent).toMatchObject({ nextPage: next });
+          expect(text).toContain(`**Next page:** ${next}`);
+        } else {
+          expect(result.structuredContent).not.toHaveProperty('nextPage');
+          expect(text).not.toContain('**Next page:**');
+        }
+      },
+    );
 
-    it('states a count below the cap as the exact number of matches', async () => {
-      searchFn.mockResolvedValue({
-        totalCount: 9_999,
-        results: rows(100),
-      } satisfies FrSearchResponse);
-      const result = await runToolContract(searchRulesTool, { per_page: 100 });
-      const notice = String((result.structuredContent as Record<string, unknown>).notice);
-      expect(notice).toMatch(/^9,999 documents matched, but the Federal Register serves 50 pages/);
-    });
+    it.each([9980, 9981])(
+      'distinguishes exact reach from overflow at %i matches',
+      async (totalCount) => {
+        searchFn.mockResolvedValue({ totalCount, results: rows(499) });
+        const result = await runToolContract(searchRulesTool, { per_page: 499, page: 20 });
+        expect(result.structuredContent).toMatchObject({ totalPages: 20 });
+        expect(result.structuredContent).not.toHaveProperty('nextPage');
+        if (totalCount === 9980) {
+          expect(result.structuredContent).not.toHaveProperty('truncated');
+          expect(result.structuredContent).not.toHaveProperty('notice');
+        } else {
+          expect(result.structuredContent).toMatchObject({
+            truncated: true,
+            cap: 9980,
+            notice: expect.stringMatching(/^9,981 documents matched/),
+          });
+          expect(contentText(result)).toContain('9,980');
+          expect(contentText(result)).not.toMatch(/Raise per_page|At least/);
+        }
+      },
+    );
 
-    it('says how far the largest per_page reaches when no per_page reaches every match', async () => {
-      searchFn.mockResolvedValue({
-        totalCount: 10_000,
-        results: rows(20),
-      } satisfies FrSearchResponse);
-      const result = await runToolContract(searchRulesTool, { per_page: 20 });
-      const notice = String((result.structuredContent as Record<string, unknown>).notice);
-      expect(notice).toContain('Raise per_page (max 100) to reach 5,000. Or narrow');
-      expect(notice).not.toMatch(/reach all/);
-    });
-
-    it('serves per_page past 100 at 100, and pages and truncates at the size it served', async () => {
-      // 5,050 matches fit in 50 pages of 101 but not of 100.
-      searchFn.mockResolvedValue({
-        totalCount: 5_050,
-        results: rows(100),
-      } satisfies FrSearchResponse);
-      const result = await runToolContract(searchRulesTool, {
-        query: 'ozone',
-        per_page: 101,
-        page: 2,
+    it('clamps before computing the window and combines both notices on both surfaces', async () => {
+      searchFn.mockResolvedValue({ totalCount: 10_000, results: rows(500) });
+      const result = await runToolContract(searchRulesTool, { per_page: 501, page: 20 });
+      expect(searchFn.mock.calls[0]![0]).toMatchObject({ perPage: 500, page: 20 });
+      expect(result.structuredContent).toMatchObject({
+        totalPages: 20,
+        truncated: true,
+        cap: 10_000,
+        shown: 500,
+        notice: expect.stringMatching(/^Requested per_page 501; applied per_page 500.*Narrow with/),
       });
-      const structured = result.structuredContent as Record<string, unknown>;
-
-      expect(searchFn.mock.calls[0]![0]).toMatchObject({ perPage: 100, page: 2 });
-      expect(structured).toMatchObject({ totalPages: 50, nextPage: 3, truncated: true, cap: 5000 });
-      expect(structured.notice).toBe(
-        'Requested per_page 101; applied per_page 100, the largest this tool serves. 5,050 documents matched, but the Federal Register serves 50 pages, so only the first 5,000 are reachable at per_page 100. Narrow with published_after / published_before (or type, agencies, query, cfr_title / cfr_part, docket_id, rin, significant, effective_after / effective_before; for presidential documents, president, presidential_document_type, signed_after / signed_before) to bring the rest within reach.',
-      );
-      expect(contentText(result)).toContain('Requested per_page 101; applied per_page 100');
+      expect(result.structuredContent).not.toHaveProperty('nextPage');
+      expect(contentText(result)).toContain('Requested per_page 501; applied per_page 500');
+      expect(contentText(result)).toContain('Narrow with');
     });
   });
 

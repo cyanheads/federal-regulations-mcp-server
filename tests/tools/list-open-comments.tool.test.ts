@@ -1,7 +1,6 @@
 /**
  * @fileoverview Tests for regulations_list_open_comments — the headline "what's
- * open for comment" goal, graceful degradation without the key (no comment
- * counts, a notice, but a complete list), comment-count enrichment when keyed,
+ * open for comment" goal, keyless comment counts, significance and CFR parts,
  * local paging over the sorted window, and a truncation flag that does not
  * depend on the key. The FR and Regulations.gov services are mocked; the whole
  * window fetch and sort run against the real service in
@@ -41,6 +40,8 @@ const response: OpenCommentsResponse = {
     {
       documentNumber: '2025-1',
       title: 'Closes sooner',
+      significant: true,
+      cfrReferences: [{ title: 40, part: '60' }],
       type: 'Proposed Rule',
       agencies: [
         { name: 'Environmental Protection Agency', slug: 'environmental-protection-agency' },
@@ -56,6 +57,8 @@ const response: OpenCommentsResponse = {
     {
       documentNumber: '2025-2',
       title: 'Closes later',
+      significant: null,
+      cfrReferences: [],
       type: 'Proposed Rule',
       agencies: [{ name: 'Agriculture Department', slug: 'agriculture-department' }],
       publicationDate: '2025-05-10',
@@ -82,12 +85,16 @@ describe('listOpenCommentsTool', () => {
     expect(listOpenCommentsTool.input.safeParse({ page: 0 }).success).toBe(false);
   });
 
-  it('serves per_page past 100 at 100, paging the window at the size it served', async () => {
+  it('rejects a non-boolean significance filter', () => {
+    expect(listOpenCommentsTool.input.safeParse({ significant: 'maybe' }).success).toBe(false);
+  });
+
+  it('serves per_page past 1500 at 1500, paging the window at the size it served', async () => {
     hasKey.mockReturnValue(true);
     const first = response.results[0]!;
     listOpenComments.mockResolvedValue({
       truncated: false,
-      results: Array.from({ length: 250 }, (_, i) => ({ ...first, documentNumber: `2025-${i}` })),
+      results: Array.from({ length: 3001 }, (_, i) => ({ ...first, documentNumber: `2025-${i}` })),
     } satisfies OpenCommentsResponse);
     const result = await runToolContract(listOpenCommentsTool, {
       per_page: 1_000_000_000,
@@ -99,11 +106,11 @@ describe('listOpenCommentsTool', () => {
     };
 
     expect(structured.results.map((r) => r.documentNumber)).toEqual(
-      Array.from({ length: 100 }, (_, i) => `2025-${100 + i}`),
+      Array.from({ length: 1500 }, (_, i) => `2025-${1500 + i}`),
     );
-    expect(structured).toMatchObject({ totalCount: 250, totalPages: 3, nextPage: 3 });
+    expect(structured).toMatchObject({ totalCount: 3001, totalPages: 3, nextPage: 3 });
     const notice =
-      'Requested per_page 1000000000; applied per_page 100, the largest this tool serves.';
+      'Requested per_page 1000000000; applied per_page 1500, the largest this tool serves.';
     expect(structured.notice).toBe(notice);
     expect(markdownText(contentText(result))).toContain(notice);
   });
@@ -181,6 +188,8 @@ describe('listOpenCommentsTool', () => {
         {
           documentNumber: '2025-1',
           title: 'Closes sooner',
+          significant: true,
+          cfrReferences: [{ title: 40, part: '60' }],
           type: 'Proposed Rule',
           agencies: [
             { name: 'Environmental Protection Agency', slug: 'environmental-protection-agency' },
@@ -224,6 +233,8 @@ describe('listOpenCommentsTool', () => {
     const jointRow = {
       documentNumber: '2026-18766',
       title: 'Capital requirements',
+      significant: false,
+      cfrReferences: [],
       type: 'Proposed Rule',
       agencies: [
         { name: 'Treasury Department', slug: 'treasury-department' },
@@ -258,7 +269,7 @@ describe('listOpenCommentsTool', () => {
       );
       expect(cells[7]).toBe('Docket ID OCC-2026-0012; R-1850; RIN 3064-AG12');
       // No Regulations.gov handle at all renders as an em dash, never a guess.
-      expect(cells[8]).toBe('— |');
+      expect(cells[8]).toBe('—');
     });
 
     it('keeps a comma-bearing docket ID distinguishable from its neighbors', () => {

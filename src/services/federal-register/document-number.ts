@@ -2,7 +2,7 @@
  * @fileoverview Input schema for a Federal Register document number, shared by
  * regulations_get_document, the regulations://document resource, and
  * regulations_find_comments' fr_document_number.
- * @module mcp-server/tools/definitions/document-number
+ * @module services/federal-register/document-number
  */
 
 import { z } from '@cyanheads/mcp-ts-core';

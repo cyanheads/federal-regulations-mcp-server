@@ -634,8 +634,7 @@ describe('EcfrService', () => {
   });
 
   it('leaves the other levels bare so the path stays readable', async () => {
-    // Naming every level runs a path past 300 characters, multiplied by up to 50
-    // hits a page. Chapter and subchapter keep their labels only.
+    // Naming every level runs a path past 300 characters per hit.
     fetchMock.mockImplementation(ecfrEndpoints(SECTION_HIT));
     const ctx = createMockContext();
     const hit = (await service.search('ambient', 40, undefined, 1, 20, FAKE_INDEX_DATE, ctx))
@@ -676,6 +675,25 @@ describe('EcfrService', () => {
 
     expect(hit.appendix).toBeNull();
     expect(hit.cfrCite).toBe('40 CFR 51.190');
+  });
+
+  it('qualifies a dotless section hit with its part', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        results: [{ hierarchy: { title: '14', part: '241', section: '25' } }],
+        meta: { total_count: 1 },
+      }),
+    );
+    const page = await service.search(
+      'traffic',
+      14,
+      undefined,
+      1,
+      20,
+      FAKE_INDEX_DATE,
+      createMockContext(),
+    );
+    expect(page.results[0]).toMatchObject({ part: '241', cfrCite: '14 CFR 241 § 25' });
   });
 
   it('searches the text in effect on the requested date', async () => {
@@ -980,6 +998,22 @@ describe('EcfrService', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('isolates the cached title dates from callers of listTitles', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        meta: { date: '2026-09-18' },
+        titles: [{ number: 1, latest_issue_date: '2026-08-10', up_to_date_as_of: '2026-09-18' }],
+      }),
+    );
+    const ctx = createMockContext();
+    const titles = await service.listTitles(ctx);
+    titles[0]!.latestIssueDate = '2026-01-01';
+    expect(await service.titleIssueDate(1, ctx)).toBe('2026-08-10');
+    (await service.listTitles(ctx)).pop();
+    expect(await service.upToDateAsOf(1, ctx)).toBe('2026-09-18');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('reads the up-to-date date, not the latest issue date, as the bound', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({
@@ -991,6 +1025,56 @@ describe('EcfrService', () => {
     expect(await service.upToDateAsOf(40, ctx)).toBe('2026-09-18');
     expect(await service.upToDateAsOf(35, ctx)).toBeNull();
   });
+
+  it('propagates caller cancellation during the titles body read without caching or retrying', async () => {
+    const controller = new AbortController();
+    const reason = new DOMException('client left', 'AbortError');
+    const ctx = createMockContext({ signal: controller.signal });
+    fetchMock.mockImplementationOnce(
+      async (_url: string, _ms: number, _ctx: unknown, { signal }: RequestInit) => ({
+        async text() {
+          controller.abort(reason);
+          signal?.throwIfAborted();
+          return JSON.stringify({ meta: { date: '2026-08-01' }, titles: [] });
+        },
+      }),
+    );
+    await expect(service.listTitleNodes(ctx)).rejects.toBe(reason);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fetchMock.mockImplementation(ecfrEndpoints());
+    expect((await service.listTitleNodes(createMockContext())).date).toBe(FAKE_INDEX_DATE);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['search', 'versions'])(
+    'preserves caller cancellation on a second %s chunk',
+    async (mode) => {
+      const controller = new AbortController();
+      const reason = new DOMException('caller cancelled', 'AbortError');
+      const ctx = createMockContext({ signal: controller.signal });
+      const first =
+        mode === 'search'
+          ? { results: Array(1_000).fill(SECTION_HIT), meta: { total_count: 4_000 } }
+          : { content_versions: Array(1_000).fill({}), meta: { result_count: '4000' } };
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(first))
+        .mockImplementationOnce(
+          async (_url: string, _ms: number, _ctx: unknown, { signal }: RequestInit) => ({
+            async text() {
+              controller.abort(reason);
+              signal?.throwIfAborted();
+              return '{}';
+            },
+          }),
+        );
+      const read =
+        mode === 'search'
+          ? service.search('ambient', 40, undefined, 1, 2_000, FAKE_INDEX_DATE, ctx)
+          : service.listVersions(40, { part: '52' }, 1_900, 1_900, ctx);
+      await expect(read).rejects.toBe(reason);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it('does not cache a titles document that names no index date', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ titles: [] }));
@@ -1699,6 +1783,16 @@ describe('EcfrService versions listing (#67)', () => {
     expect(pagesRead()).toEqual(['1']);
   });
 
+  it('reads a nonaligned second page of 1,900 versions across three upstream pages', async () => {
+    const rows = Array.from({ length: 4_100 }, (_, i) => versionRow(`52.${i + 1}`, '2024-01-01'));
+    serveVersions(rows);
+    const page = await service.listVersions(40, { part: '52' }, 1_900, 1_900, createMockContext());
+    expect(pagesRead()).toEqual(['2', '3', '4']);
+    expect(page.versions.map((v) => v.identifier)).toEqual(
+      rows.slice(1_900, 3_800).map((r) => r.identifier),
+    );
+  });
+
   it('counts the whole set from a page past its end', async () => {
     serveVersions();
     const out = await service.listVersions(40, { part: '52' }, 5_000, 20, createMockContext());
@@ -1802,7 +1896,7 @@ describe('EcfrService versions listing (#67)', () => {
   });
 });
 
-describe('EcfrService division-filtered part listing (#79)', () => {
+describe('EcfrService division-filtered listing', () => {
   const TITLE_29_TREE = {
     type: 'title',
     identifier: '29',
@@ -2065,12 +2159,7 @@ describe('EcfrService division-filtered part listing (#79)', () => {
     fetchMock.mockResolvedValue(jsonResponse(TITLE_29_TREE));
     const ctx = createMockContext();
 
-    const subA = await service.browseDivisionParts(
-      29,
-      { subtitle: 'Subtitle A' },
-      '2026-11-23',
-      ctx,
-    );
+    const subA = await service.browseDivision(29, { subtitle: 'Subtitle A' }, '2026-11-23', ctx);
     expect(subA.matched).toBe(true);
     expect(subA.nodes).toEqual([
       {
@@ -2103,7 +2192,7 @@ describe('EcfrService division-filtered part listing (#79)', () => {
       },
     ]);
 
-    const ch17 = await service.browseDivisionParts(29, { chapter: 'ch. xvii' }, '2026-11-23', ctx);
+    const ch17 = await service.browseDivision(29, { chapter: 'ch. xvii' }, '2026-11-23', ctx);
     expect(ch17.matched).toBe(true);
     expect(
       ch17.nodes.map((n) => [
@@ -2140,7 +2229,7 @@ describe('EcfrService division-filtered part listing (#79)', () => {
     fetchMock.mockResolvedValue(jsonResponse(TITLE_45_TREE));
     const ctx = createMockContext();
 
-    const allSubA = await service.browseDivisionParts(45, { subchapter: 'A' }, '2026-11-30', ctx);
+    const allSubA = await service.browseDivision(45, { subchapter: 'A' }, '2026-11-30', ctx);
     expect(allSubA.matched).toBe(true);
     expect(allSubA.nodes.map((n) => [n.identifier, n.subtitle, n.chapter, n.subchapter])).toEqual([
       [
@@ -2157,7 +2246,7 @@ describe('EcfrService division-filtered part listing (#79)', () => {
       ],
     ]);
 
-    const narrow = await service.browseDivisionParts(
+    const narrow = await service.browseDivision(
       45,
       { subtitle: 'A', subchapter: 'Subchapter A' },
       '2026-11-30',
@@ -2166,7 +2255,7 @@ describe('EcfrService division-filtered part listing (#79)', () => {
     expect(narrow.matched).toBe(true);
     expect(narrow.nodes.map((n) => n.identifier)).toEqual(['1']);
 
-    const reservedSub = await service.browseDivisionParts(
+    const reservedSub = await service.browseDivision(
       45,
       { subtitle: 'B', chapter: 'XIII', subchapter: 'A' },
       '2026-11-30',
@@ -2176,30 +2265,92 @@ describe('EcfrService division-filtered part listing (#79)', () => {
     expect(reservedSub.nodes).toEqual([]);
   });
 
-  it('skips reserved placeholder division ID "0", strips XML in subchapter labels, and skips chapter-level appendices', async () => {
+  it('preserves appendix order and placement across repeated divisions and unnumbered containers', async () => {
+    const branch = (identifier: string, children: object[]) => ({
+      type: 'subtitle',
+      identifier,
+      children: [
+        {
+          type: 'subchapter',
+          identifier: 'A',
+          children: [{ type: 'group', children }],
+        },
+        { type: 'appendix', identifier: `Schedule to Subtitle ${identifier}` },
+      ],
+    });
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        children: [
+          branch('I', [
+            { type: 'appendix', identifier: 'List of IAAR Forms' },
+            {
+              type: 'part',
+              identifier: '1',
+              children: [{ type: 'appendix', identifier: 'inside' }],
+            },
+          ]),
+          branch('II', [
+            { type: 'appendix', identifier: 'Appendixes B-E', reserved: true },
+            ...[null, '', ' ', 42].map((identifier) => ({ type: 'appendix', identifier })),
+          ]),
+        ],
+      }),
+    );
+    const ctx = createMockContext();
+    const all = await service.browseDivision(48, { subchapter: 'a' }, '2026-12-05', ctx);
+    expect(all.nodes.slice(0, 3)).toMatchObject([
+      {
+        subtitle: 'I',
+        subchapter: 'A',
+        appendix: 'List of IAAR Forms',
+        cfrCite: 'List of IAAR Forms, Title 48',
+      },
+      { subtitle: 'I', subchapter: 'A', identifier: '1', appendix: null },
+      { subtitle: 'II', subchapter: 'A', appendix: 'Appendixes B-E', reserved: true },
+    ]);
+    expect(all.nodes).toHaveLength(7);
+    for (const node of all.nodes.slice(3)) {
+      expect(node).toMatchObject({ identifier: '', appendix: null, cfrCite: null });
+    }
+    const first = await service.browseDivision(48, { subtitle: 'I' }, '2026-12-05', ctx);
+    expect(first.nodes.map((n) => n.identifier)).toEqual([
+      'List of IAAR Forms',
+      '1',
+      'Schedule to Subtitle I',
+    ]);
+    expect(first.nodes[2]).toMatchObject({ subchapter: null, chapter: null, subtitle: 'I' });
+  });
+
+  it('skips reserved placeholder division ID "0", strips XML in subchapter labels, and lists chapter-level appendices', async () => {
     const ctx = createMockContext();
 
     fetchMock.mockResolvedValueOnce(jsonResponse(TITLE_1_AND_2_AND_48[1]));
-    const t1 = await service.browseDivisionParts(1, { chapter: 'V' }, '2026-08-10', ctx);
+    const t1 = await service.browseDivision(1, { chapter: 'V' }, '2026-08-10', ctx);
     expect(t1.matched).toBe(false);
     expect(t1.nodes).toEqual([]);
     expect(t1.availableDivisions.chapters).toEqual(['I', 'VI']);
     // Placeholder "0" does not match either.
-    const t1Zero = await service.browseDivisionParts(1, { chapter: '0' }, '2026-08-10', ctx);
+    const t1Zero = await service.browseDivision(1, { chapter: '0' }, '2026-08-10', ctx);
     expect(t1Zero.matched).toBe(false);
 
     fetchMock.mockResolvedValueOnce(jsonResponse(TITLE_1_AND_2_AND_48[2]));
-    const t2 = await service.browseDivisionParts(2, { subchapter: 'A' }, '2026-11-19', ctx);
+    const t2 = await service.browseDivision(2, { subchapter: 'A' }, '2026-11-19', ctx);
     expect(t2.nodes).toHaveLength(1);
     expect(t2.nodes[0]?.subchapter).not.toMatch(/<[A-Za-z/]/);
     expect(t2.nodes[0]?.subchapter).toContain('Subchapter A—General Matters and Definitions');
 
     fetchMock.mockResolvedValueOnce(jsonResponse(TITLE_1_AND_2_AND_48[48]));
-    const t48Ch1 = await service.browseDivisionParts(48, { chapter: '1' }, '2026-11-19', ctx);
+    const t48Ch1 = await service.browseDivision(48, { chapter: '1' }, '2026-11-19', ctx);
     expect(t48Ch1.nodes.map((n) => n.identifier)).toEqual(['1', '2']);
-    const t48Ch2 = await service.browseDivisionParts(48, { chapter: '2' }, '2026-11-19', ctx);
-    expect(t48Ch2.nodes.map((n) => n.identifier)).toEqual(['201']);
-    const t48Ch51 = await service.browseDivisionParts(48, { chapter: '51' }, '2026-11-19', ctx);
+    const t48Ch2 = await service.browseDivision(48, { chapter: '2' }, '2026-11-19', ctx);
+    expect(t48Ch2.nodes.map((n) => n.identifier)).toEqual(['201', 'Appendix A to Chapter 2']);
+    expect(t48Ch2.nodes[1]).toMatchObject({
+      chapter: 'Chapter 2—Defense Acquisition Regulations System',
+      subchapter: null,
+      appendix: 'Appendix A to Chapter 2',
+      cfrCite: 'Appendix A to Chapter 2, Title 48',
+    });
+    const t48Ch51 = await service.browseDivision(48, { chapter: '51' }, '2026-11-19', ctx);
     expect(t48Ch51).toMatchObject({ matched: true, nodes: [] });
   });
 
@@ -2220,7 +2371,8 @@ describe('EcfrService division-filtered part listing (#79)', () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse({ meta: { date: '2026-11-23' }, titles: [{ number: 29, name: 'Labor' }] }),
     );
-    const titles = await service.listTitleNodes(ctx);
-    expect(titles[0]).toMatchObject({ subtitle: null, chapter: null, subchapter: null });
+    const { date, nodes } = await service.listTitleNodes(ctx);
+    expect(date).toBe('2026-11-23');
+    expect(nodes[0]).toMatchObject({ subtitle: null, chapter: null, subchapter: null });
   });
 });

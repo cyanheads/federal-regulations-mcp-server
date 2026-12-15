@@ -11,8 +11,12 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline, markdownLink } from '@cyanheads/mcp-ts-core/utils';
+import {
+  frDocumentNumber,
+  normalizeFrDocumentNumber,
+} from '@/services/federal-register/document-number.js';
 import { getFederalRegisterService } from '@/services/federal-register/federal-register-service.js';
-import { frDocumentNumber, normalizeFrDocumentNumber } from './document-number.js';
+import { documentTreatmentFields, formatDocumentTreatment } from './document-treatment.js';
 import {
   formatAgencies,
   formatCommentPeriod,
@@ -26,7 +30,7 @@ import { clampSize, joinNotices, MAX_CHARS_LIMIT, maxCharsInput } from './size-l
 export const getDocumentTool = tool('regulations_get_document', {
   title: 'regulations_get_document',
   description:
-    "Fetch one Federal Register document by its FR document number — full metadata (title, type, agencies, abstract, action, effective/comment dates, RINs, EO 12866 significance, and for a presidential document its subtype, number, signing date, and president) plus the cross-source handles that make this a workflow server. The output carries the Regulations.gov docket ID (chain into regulations_get_docket or regulations_find_comments), the docket numbers the Federal Register prints (chain back into regulations_search_rules as docket_id), the comment count and comment URL, and the affected CFR parts (chain into regulations_get_cfr_section). Set include_full_text only when the rule body itself is needed: it returns the plain-text body as a window of up to 64,000 characters (max_chars raises it to 200,000), with the body's total length and, when text remains, the offset to resume from. Short documents return whole; major final rules run past a million characters, so page through with offset rather than reading them in one call.",
+    "Fetch one Federal Register document by its FR document number — full metadata (title, type, agencies, abstract, action, effective/comment dates, RINs, disposition notes, correction links, EO 12866 significance, and for a presidential document its subtype, number, signing date, and president) plus the cross-source handles that make this a workflow server. The output carries the Regulations.gov docket ID (chain into regulations_get_docket or regulations_find_comments), the docket numbers the Federal Register prints (chain back into regulations_search_rules as docket_id), the comment count and comment URL, and the affected CFR parts (chain into regulations_get_cfr_section). Set include_full_text only when the rule body itself is needed: it returns the plain-text body as a window of up to 64,000 characters (max_chars raises it to 200,000), with the body's total length and, when text remains, the offset to resume from. Short documents return whole; major final rules run past a million characters, so page through with offset rather than reading them in one call.",
   annotations: { readOnlyHint: true, idempotentHint: true },
   input: z.object({
     document_number: frDocumentNumber().describe(
@@ -84,9 +88,10 @@ export const getDocumentTool = tool('regulations_get_document', {
       .boolean()
       .nullable()
       .describe(
-        'Whether the Federal Register flags the document significant under EO 12866; null when no determination is recorded (every presidential document, most notices).',
+        'Whether the Federal Register flags the document significant under EO 12866. A null means no determination is recorded, as for all presidential documents, most notices and some rules.',
       ),
     presidential: presidentialSchema(),
+    ...documentTreatmentFields(),
     commentsCloseOn: z
       .string()
       .nullable()
@@ -134,7 +139,7 @@ export const getDocumentTool = tool('regulations_get_document', {
       .string()
       .nullable()
       .describe(
-        "Regulations.gov docket ID — chain into regulations_get_docket / regulations_find_comments(docket_id). Null when not on Regulations.gov. An <AGENCY>_FRDOC_0001 docket (EPA_FRDOC_0001 holds 3,451 documents) is Regulations.gov's catch-all for Federal Register documents outside a rulemaking docket, so this document's comments come from regulationsGovDocumentId instead.",
+        "Regulations.gov docket ID — chain into regulations_get_docket / regulations_find_comments(docket_id). Null when the Federal Register supplies none. An <AGENCY>_FRDOC_0001 docket (EPA_FRDOC_0001 holds thousands of documents) is Regulations.gov's catch-all for Federal Register documents outside a rulemaking docket, so this document's comments come from regulationsGovDocumentId instead.",
       ),
     regulationsGovDocumentId: z
       .string()
@@ -146,7 +151,7 @@ export const getDocumentTool = tool('regulations_get_document', {
       .number()
       .nullable()
       .describe(
-        'Comments Regulations.gov received on this document, as the Federal Register reports it; null when not on Regulations.gov. Can exceed the comment records regulations_find_comments lists.',
+        'Comments Regulations.gov received on this document, as the Federal Register reports it; null when the count is unavailable. Can exceed the comment records regulations_find_comments lists.',
       ),
     commentUrl: z
       .string()
@@ -280,6 +285,7 @@ export const getDocumentTool = tool('regulations_get_document', {
       );
     }
     const significance = formatSignificant(result.significant);
+    lines.push(...formatDocumentTreatment(result));
     if (significance) lines.push(`**Significance:** ${significance}`);
     if (result.action) lines.push(`**Action:** ${escapeMarkdownInline(result.action)}`);
     if (result.dates) lines.push(`**Dates:** ${escapeMarkdownInline(result.dates)}`);
@@ -297,7 +303,7 @@ export const getDocumentTool = tool('regulations_get_document', {
     lines.push(
       result.docketId
         ? `- **Regulations.gov docket ID:** \`${result.docketId}\` → regulations_get_docket / regulations_find_comments(docket_id)`
-        : '- **Regulations.gov docket ID:** not on Regulations.gov',
+        : '- **Regulations.gov docket ID:** not supplied by the Federal Register',
     );
     if (result.docketIds.length) {
       lines.push(

@@ -14,7 +14,7 @@
  * @module services/ecfr/ecfr-service
  */
 
-import type { Context } from '@cyanheads/mcp-ts-core';
+import { type Context, z } from '@cyanheads/mcp-ts-core';
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
 import {
   JsonRpcErrorCode,
@@ -38,7 +38,7 @@ import type {
   EcfrAppendixResult,
   EcfrAvailableDivisions,
   EcfrDivisionFilter,
-  EcfrDivisionPartsResult,
+  EcfrDivisionResult,
   EcfrSearchHit,
   EcfrSearchPage,
   EcfrSectionResult,
@@ -74,6 +74,7 @@ const CITED_LEVELS_NOTICE =
   "hierarchyPath lists only the cited levels (title, part, section or appendix): eCFR's hierarchy lookup failed, so the chapter, subchapter, and subpart are missing. Retry the call for the full path.";
 /** The titles document advances at most once a day; re-read it at most this often. */
 const TITLES_TTL_MS = 15 * 60_000;
+const INDEX_DATE = z.iso.date();
 
 /**
  * Parsed structure documents held at once. Title 40's runs to 9.4 MB of JSON, so
@@ -101,7 +102,7 @@ export const ECFR_SEARCH_WINDOW = 10_000;
 
 /**
  * Hits read per live search request while collapsing versions. Large enough that
- * a first page is one request for all but the broadest queries (~1 s, ~190 KB
+ * a default first page normally takes one request (~1 s, ~190 KB
  * compressed), and a divisor of {@link ECFR_SEARCH_WINDOW}, so the reads end
  * exactly at the window rather than asking for a page that straddles it.
  */
@@ -242,7 +243,7 @@ export class EcfrService {
       'EcfrService.titles',
     );
     const doc: TitlesDocument = {
-      indexDate: raw.meta?.date ?? null,
+      indexDate: INDEX_DATE.safeParse(raw.meta?.date).data ?? null,
       titles: (raw.titles ?? [])
         .filter((t): t is RawEcfrTitle & { number: number } => typeof t.number === 'number')
         .map((t) => ({
@@ -262,7 +263,7 @@ export class EcfrService {
 
   /** List the CFR titles (`/versioner/v1/titles.json`). */
   async listTitles(ctx: Context): Promise<EcfrTitle[]> {
-    return (await this.titlesDocument(ctx)).titles;
+    return structuredClone((await this.titlesDocument(ctx)).titles);
   }
 
   /**
@@ -281,7 +282,7 @@ export class EcfrService {
    * nothing stands in for it.
    */
   async titleIssueDate(title: number, ctx: Context): Promise<string | null> {
-    const match = (await this.listTitles(ctx)).find((t) => t.number === title);
+    const match = (await this.titlesDocument(ctx)).titles.find((t) => t.number === title);
     return match?.latestIssueDate ?? match?.upToDateAsOf ?? null;
   }
 
@@ -309,7 +310,7 @@ export class EcfrService {
    * list does not name the title, which leaves the read to answer for itself.
    */
   async upToDateAsOf(title: number, ctx: Context): Promise<string | null> {
-    const titles = await this.listTitles(ctx);
+    const { titles } = await this.titlesDocument(ctx);
     return titles.find((t) => t.number === title)?.upToDateAsOf ?? null;
   }
 
@@ -323,14 +324,19 @@ export class EcfrService {
    * of `withUpstreamReason` — so it stamps its own reason.
    */
   async currentDate(ctx: Context): Promise<string> {
-    const { indexDate } = await this.titlesDocument(ctx);
+    return (await this.datedTitles(ctx)).date;
+  }
+
+  /** Only callers that need the index date require it. Individual title bounds stand alone. */
+  private async datedTitles(ctx: Context): Promise<{ date: string; titles: EcfrTitle[] }> {
+    const { indexDate, titles } = await this.titlesDocument(ctx);
     if (!indexDate) {
       throw serviceUnavailable('eCFR did not report a current index date.', {
         url: `${this.baseUrl}/versioner/v1/titles.json`,
         reason: 'upstream_unavailable',
       });
     }
-    return indexDate;
+    return { date: indexDate, titles };
   }
 
   /**
@@ -372,30 +378,28 @@ export class EcfrService {
   }
 
   /**
-   * List every `part` node under the requested subtitle, chapter, and/or
-   * subchapter in document order, reusing the cached title structure document.
-   * Each returned part carries its enclosing division labels (`subtitle`,
-   * `chapter`, `subchapter`) cleaned with {@link plainText}, its `cfrCite`, and
-   * its `reserved` flag. Chapter-level appendices outside any part are skipped.
+   * List parts and appendices outside parts under the requested divisions in
+   * document order, reusing the cached title structure. Each node carries its
+   * enclosing division labels, cite when available, and reserved flag.
    *
    * Reports whether any division matched (`matched`) alongside the title's
    * available division identifiers (skipping reserved placeholder IDs such as
    * `"0"`), so callers can distinguish an unmatched filter from a matched
    * reserved/empty division.
    */
-  async browseDivisionParts(
+  async browseDivision(
     title: number,
     filter: EcfrDivisionFilter,
     date: string,
     ctx: Context,
-  ): Promise<EcfrDivisionPartsResult> {
+  ): Promise<EcfrDivisionResult> {
     const root = await this.loadStructure(title, date, ctx);
     const availableDivisions = collectAvailableDivisions(root);
     const normalized = normalizeDivisionFilter(filter);
     if (!normalized) {
       return { nodes: [], matched: false, availableDivisions };
     }
-    const { nodes, matched } = collectDivisionParts(root, title, normalized);
+    const { nodes, matched } = collectDivisionNodes(root, title, normalized);
     return { nodes, matched, availableDivisions };
   }
 
@@ -458,10 +462,10 @@ export class EcfrService {
     return root;
   }
 
-  /** List all titles as structure nodes (the top of the browse tree). */
-  async listTitleNodes(ctx: Context): Promise<EcfrStructureNode[]> {
-    const titles = await this.listTitles(ctx);
-    return titles.map((t) => ({
+  /** The titles and their index date must come from the same snapshot, even at cache expiry. */
+  async listTitleNodes(ctx: Context): Promise<{ date: string; nodes: EcfrStructureNode[] }> {
+    const { date, titles } = await this.datedTitles(ctx);
+    const nodes = titles.map((t) => ({
       type: 'title',
       identifier: String(t.number),
       label: `Title ${t.number}—${t.name}`,
@@ -475,6 +479,7 @@ export class EcfrService {
       subpart: null,
       subjectGroup: null,
     }));
+    return { date, nodes };
   }
 
   /**
@@ -484,10 +489,9 @@ export class EcfrService {
    * by identifier, oldest first within each.
    *
    * eCFR pages the listing at a fixed {@link ECFR_VERSIONS_PAGE_ROWS} rows, so
-   * the window is read from the upstream page holding its first row and, when it
-   * straddles a boundary, the next one — sequentially, inside the request's
-   * shared budget. A short upstream page ends the list, so the second read is
-   * skipped when there is nothing past it. The count and latest amendment date
+   * a window can span three upstream pages. Read them sequentially inside the
+   * request's shared budget, stopping at the first short page.
+   * The count and latest amendment date
    * describe the whole filtered set whatever page answered.
    *
    * `part` and `section` match exactly (case aside); a section written with a
@@ -1036,14 +1040,14 @@ function searchRejection(err: McpError): { detail: string; fields: string[] } | 
  * the identifier the read call needs. Every other level has no read path and
  * stays null.
  */
-function buildCite(node: RawEcfrStructureNode, title: number, part?: string): string | null {
-  if (!node.type || !node.identifier) return null;
-  if (node.type === 'appendix') return appendixCite(node.identifier, title);
-  if (node.type === 'section' && part) return sectionCite(title, part, node.identifier);
-  return CITABLE_TYPES.has(node.type) ? `${title} CFR ${node.identifier}` : null;
+function buildCite(type: string, identifier: string, title: number, part?: string): string | null {
+  if (!identifier) return null;
+  if (type === 'appendix') return appendixCite(identifier, title);
+  if (type === 'section' && part) return sectionCite(title, part, identifier);
+  return CITABLE_TYPES.has(type) ? `${title} CFR ${identifier}` : null;
 }
 
-/** Where a node sits in the hierarchy: division labels on parts, subpart/subject group inside parts. */
+/** Enclosing divisions above a part, or subpart and subject group inside one. */
 interface Placement {
   chapter: string | null;
   /** The part's identifier; absent above a part. */
@@ -1073,16 +1077,19 @@ function normalizeNode(
   title: number,
   placement: Placement = OUTSIDE_PART,
 ): EcfrStructureNode {
-  const label = plainText(node.label ?? '') || node.identifier || '';
+  const type = node.type ?? 'unknown';
+  const identifier =
+    typeof node.identifier === 'string' && node.identifier.trim() ? node.identifier : '';
+  const label = plainText(node.label ?? '') || identifier;
   const description = node.label_description ? plainText(node.label_description) : null;
   return {
-    type: node.type ?? 'unknown',
-    identifier: node.identifier ?? '',
+    type,
+    identifier,
     label,
     description,
     reserved: node.reserved ?? false,
-    cfrCite: buildCite(node, title, placement.part),
-    appendix: node.type === 'appendix' ? (node.identifier ?? null) : null,
+    cfrCite: buildCite(type, identifier, title, placement.part),
+    appendix: type === 'appendix' && identifier ? identifier : null,
     subtitle: placement.subtitle,
     chapter: placement.chapter,
     subchapter: placement.subchapter,
@@ -1107,7 +1114,7 @@ function divisionLabel(node: RawEcfrStructureNode): string | null {
   return plainText(node.label ?? '') || node.identifier?.trim() || null;
 }
 
-/** Active enclosing division identifiers and labels while walking down to `part` nodes. */
+/** Enclosing division identifiers and labels above part level. */
 interface DivisionWalkState {
   chapterId: string | null;
   chapterLabel: string | null;
@@ -1147,7 +1154,7 @@ function collectAvailableDivisions(root: RawEcfrStructureNode): EcfrAvailableDiv
 
   const walk = (node: RawEcfrStructureNode): void => {
     for (const child of node.children ?? []) {
-      if (child.type === 'part') continue;
+      if (child.type === 'part' || child.type === 'appendix') continue;
       if (child.type === 'subtitle') {
         const id = divisionIdentifier(child);
         if (id) subtitles.add(id);
@@ -1172,12 +1179,10 @@ function collectAvailableDivisions(root: RawEcfrStructureNode): EcfrAvailableDiv
 
 /**
  * Walk a title's structure tree above part level in document order and collect
- * every `type: "part"` node whose enclosing division path matches `filter`.
- * Handles all eCFR nesting shapes: direct parts under subtitles (Title 29/7/2),
- * chapterless subchapters (Title 45 Subtitle A), Arabic chapters (Title 48),
- * and skips non-part siblings such as chapter-level appendices.
+ * matching parts and appendices. Stop at each part so its own appendices
+ * appear only in that part's listing.
  */
-function collectDivisionParts(
+function collectDivisionNodes(
   root: RawEcfrStructureNode,
   title: number,
   filter: EcfrDivisionFilter,
@@ -1187,7 +1192,7 @@ function collectDivisionParts(
 
   const walk = (node: RawEcfrStructureNode, state: DivisionWalkState): void => {
     for (const child of node.children ?? []) {
-      if (child.type === 'part') {
+      if (child.type === 'part' || child.type === 'appendix') {
         if (matchesDivision(state, filter)) {
           matched = true;
           nodes.push(
@@ -1340,12 +1345,22 @@ function firstHeading(...candidates: (string | null | undefined)[]): string | nu
   return null;
 }
 
+/** Only appendices can be cited without a part. A dotless section cannot supply it. */
+function requirePart(part: string | null): string {
+  if (!part) {
+    throw serviceUnavailable('eCFR omitted the part needed to cite a result.', {
+      reason: 'upstream_unavailable',
+    });
+  }
+  return part;
+}
+
 function normalizeSearchHit(r: RawEcfrSearchResult): EcfrSearchHit {
   const h = r.hierarchy ?? {};
   const labels = r.hierarchy_headings ?? {};
   const names = r.headings ?? {};
   const title = typeof h.title === 'number' ? h.title : Number.parseInt(String(h.title ?? '0'), 10);
-  const part = h.part ?? '';
+  const part = h.part || null;
   const section = h.section ?? null;
   const appendix = h.appendix ?? null;
 
@@ -1358,14 +1373,12 @@ function normalizeSearchHit(r: RawEcfrSearchResult): EcfrSearchHit {
   // The part is the one level whose number tells a reader nothing and whose name
   // decides whether a hit is worth opening, so it carries both. The other levels
   // stay bare: chapter and subchapter numbers are not caller-supplied anywhere,
-  // and naming every level runs the path past 300 characters on a 50-hit page.
+  // and naming every level runs the path past 300 characters per hit.
   const partLabel = plainText(labels.part ?? '');
-  if (partLabel) {
+  if (part && partLabel) {
     const partName = plainText(names.part ?? '');
     pathSegments.push(partName ? `${partLabel} — ${partName}` : partLabel);
   }
-  // An appendix hit carries no section, so the appendix label is what places it
-  // inside the part.
   if (section) pathSegments.push(`§ ${section}`);
   else if (appendix) pathSegments.push(plainText(appendix));
 
@@ -1387,10 +1400,10 @@ function normalizeSearchHit(r: RawEcfrSearchResult): EcfrSearchHit {
   // itself now, in the same form the appendix read path takes.
   const resolvedTitle = Number.isNaN(title) ? 0 : title;
   const cfrCite = section
-    ? sectionCite(resolvedTitle, part, section)
+    ? sectionCite(resolvedTitle, requirePart(part), section)
     : appendix
       ? appendixCite(plainText(appendix), resolvedTitle)
-      : `${resolvedTitle} CFR ${part}`;
+      : `${resolvedTitle} CFR ${requirePart(part)}`;
 
   return {
     title: resolvedTitle,
@@ -1405,7 +1418,7 @@ function normalizeSearchHit(r: RawEcfrSearchResult): EcfrSearchHit {
 }
 
 /** Today's date as YYYY-MM-DD (UTC). */
-export function today(): string {
+function today(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
@@ -1415,16 +1428,17 @@ export function today(): string {
  * `name` pads the section number with runs of spaces, which plain text collapses.
  */
 function normalizeVersion(row: RawEcfrVersion, title: number): EcfrVersion {
+  const part = row.part || null;
   return {
     type: row.type,
     identifier: row.identifier,
     heading: plainText(row.name),
-    part: row.part,
+    part,
     subpart: row.subpart ?? null,
     cfrCite:
       row.type === 'appendix'
         ? appendixCite(row.identifier, title)
-        : sectionCite(title, row.part, row.identifier),
+        : sectionCite(title, requirePart(part), row.identifier),
     date: row.date,
     issueDate: row.issue_date,
     substantive: row.substantive,

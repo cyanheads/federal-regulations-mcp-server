@@ -151,6 +151,25 @@ afterAll(() => {
   vi.unstubAllEnvs();
 });
 
+it.each([
+  [501, 20, 500],
+  [21, 499, 20],
+  [21, 501, 20],
+  [3334, 3, 3333],
+])('rejects FR page %i at per_page %i before agency resolution', async (page, per_page, last) => {
+  serveEverything(() => Response.json([]));
+  const { error, text } = surfaces(
+    await runToolContract(searchRulesTool, { agencies: ['EPA'], page, per_page }),
+  );
+  expect(error.code).toBe(-32007);
+  expect(error.data?.reason).toBe('page_out_of_window');
+  expect(error.message).toContain(`last page is ${last}`);
+  expect(text).toContain(`last page is ${last}`);
+  expect(error.data?.recovery).toMatchObject({ hint: expect.stringContaining('published_after') });
+  expect(text).toMatch(/Recovery: .*published_after/);
+  expect(http.calls).toHaveLength(0);
+});
+
 describe('upstream_unavailable reaches the caller', () => {
   const cases = [
     { name: 'regulations_search_rules', tool: searchRulesTool, input: { query: 'ozone' } },
@@ -855,6 +874,23 @@ describe('conflicting_title reaches the caller', () => {
 });
 
 describe('regulations_find_comments filter validation never reaches Regulations.gov', () => {
+  it.each([{ cursor: 'wrong' }, { cursor: '*', page: 2 }, { cursor: '*', page: 41 }])(
+    'rejects %j before document resolution',
+    async (input) => {
+      const { error, text } = surfaces(
+        await runToolContract(findCommentsTool, {
+          fr_document_number: '2023-05471',
+          ...input,
+        }),
+      );
+      expect(error.data?.reason).toBe('invalid_cursor');
+      expect(error.data?.recovery).toMatchObject({ hint: expect.stringContaining('cursor') });
+      expect(text).toContain('Recovery:');
+      expect(text).toContain('invalid_cursor');
+      expect(http.calls).toHaveLength(0);
+    },
+  );
+
   it('answers an inverted posted-date window with date_range_inverted', async () => {
     serveEverything(() => Response.json({ data: [], meta: { totalElements: 0 } }));
     const { error, text } = surfaces(
@@ -988,6 +1024,48 @@ describe('a page past the Regulations.gov ceiling never reaches Regulations.gov'
       expect(http.calls).toHaveLength(0);
     });
   }
+});
+
+describe('regulations_find_comments cursor failures', () => {
+  it.each([
+    [{ errors: [{ title: 'Invalid ID: private response' }] }, 'not_found'],
+    [{ errors: [null] }, 'cursor_unavailable'],
+    [null, 'cursor_unavailable'],
+  ] as const)('handles a cursor 400 with body %j', async (body, reason) => {
+    serveEverything(() => Response.json(body, { status: 400 }));
+    const { result } = await withoutWaiting(() =>
+      runToolContract(findCommentsTool, { docket_id: 'EPA', cursor: '*' }),
+    );
+    expect(surfaces(result).error.data?.reason).toBe(reason);
+    expect(JSON.stringify(result)).not.toContain('private response');
+    expect(http.calls).toHaveLength(1);
+  });
+
+  it.each([
+    [400, 'cursor_unavailable'],
+    [200, 'cursor_unavailable'],
+    [401, 'auth_required'],
+    [403, 'auth_required'],
+    [429, 'rate_limited'],
+    [503, 'upstream_unavailable'],
+  ] as const)('maps %i without disclosing the response', async (status, reason) => {
+    serveEverything(() =>
+      Response.json(
+        { errors: [{ title: 'private response' }] },
+        {
+          status,
+          headers: { 'retry-after': '120' },
+        },
+      ),
+    );
+    const result = await runToolContract(findCommentsTool, { docket_id: 'EPA', cursor: '*' });
+    const { error, text } = surfaces(result);
+    expect(error.data?.reason).toBe(reason);
+    expect(text).toContain(reason);
+    expect(text).toContain('Recovery:');
+    expect(JSON.stringify(result)).not.toMatch(/private response|test-key/);
+    expect(http.calls).toHaveLength(1);
+  });
 });
 
 describe('a Federal Register 400 without a field report', () => {

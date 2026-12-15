@@ -57,6 +57,9 @@ const detail: FrDocumentDetail = {
   effectiveOn: null,
   significant: true,
   presidential: null,
+  dispositionNotes: 'See: EO 12250',
+  corrections: [],
+  correctionOf: null,
   commentsCloseOn: null,
   commentPeriodOpen: null,
   agencies: [{ name: 'Environmental Protection Agency', slug: 'environmental-protection-agency' }],
@@ -90,6 +93,11 @@ describe('documentResource', () => {
     ]);
     expect(result.significant).toBe(true);
     expect(result).toHaveProperty('presidential', null);
+    expect(result).toMatchObject({
+      dispositionNotes: 'See: EO 12250',
+      corrections: [],
+      correctionOf: null,
+    });
     // The resource omits the body by contract.
     expect(result).not.toHaveProperty('fullText');
     // The service was asked NOT to include full text.
