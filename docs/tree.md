@@ -1,6 +1,6 @@
 # federal-regulations-mcp-server - Directory Structure
 
-Generated on: 2026-12-05 18:54:50
+Generated on: 2026-12-15 12:25:34
 
 ```text
 federal-regulations-mcp-server/
@@ -165,7 +165,7 @@ federal-regulations-mcp-server/
 │   │           ├── agency-notice.ts
 │   │           ├── browse-cfr.tool.ts
 │   │           ├── date-input.ts
-│   │           ├── document-number.ts
+│   │           ├── document-treatment.ts
 │   │           ├── find-comments.tool.ts
 │   │           ├── format-utils.ts
 │   │           ├── fr-citation.ts
@@ -193,10 +193,12 @@ federal-regulations-mcp-server/
 │   │   ├── federal-register/
 │   │   │   ├── agency-resolver.ts
 │   │   │   ├── comment-period.ts
+│   │   │   ├── document-number.ts
 │   │   │   ├── federal-register-service.ts
 │   │   │   ├── gpo-text.ts
 │   │   │   └── types.ts
 │   │   ├── regulations-gov/
+│   │   │   ├── comment-cursor.ts
 │   │   │   ├── regulations-gov-service.ts
 │   │   │   └── types.ts
 │   │   ├── character-references.ts
@@ -247,6 +249,7 @@ federal-regulations-mcp-server/
 │   │   ├── agency-resolution-disabled.test.ts
 │   │   ├── browse-cfr.contract.test.ts
 │   │   ├── browse-cfr.tool.test.ts
+│   │   ├── comment-cursor.test.ts
 │   │   ├── error-contracts.test.ts
 │   │   ├── federal-register-contract.test.ts
 │   │   ├── find-comments.tool.test.ts
@@ -289,6 +292,7 @@ federal-regulations-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 

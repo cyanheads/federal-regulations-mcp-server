@@ -15,7 +15,7 @@
   "interface": {
     "displayName": "federal-regulations-mcp-server",
     "shortDescription": "US federal regulations over the Federal Register, eCFR, and Regulations.gov.",
-    "longDescription": "An MCP workflow server over three official US federal regulatory sources: the Federal Register (the daily journal of proposed/final rules and notices, keyless), the eCFR (the codified Code of Federal Regulations, point-in-time full text, mirrored locally for fast lookup and FTS5 search), and Regulations.gov v4 (rulemaking dockets and public comments, key-gated). Every Federal Register document carries the docket ID and CFR-part handles that chain across sources, so a rule can be traced proposal → comments → final → codified text.",
+    "longDescription": "Search the Federal Register for proposed and final rules, notices and presidential documents. Read current or historical CFR text through the eCFR and use a local mirror for fast lookup and full-text search. Both sources work without a key. With a Regulations.gov API key, read dockets and comments. Use the docket IDs and affected CFR parts on a Federal Register document, when available, to trace a proposal through comments to the final rule and codified text.",
     "developerName": "cyanheads",
     "category": "data",
     "capabilities": ["Read"],

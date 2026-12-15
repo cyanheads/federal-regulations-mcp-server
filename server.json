@@ -30,7 +30,7 @@
         },
         {
           "name": "REGULATIONS_RESOLVE_AGENCIES",
-          "description": "Accept Federal Register agency names and acronyms alongside slugs. Set false for slug-only filters.",
+          "description": "Resolve Federal Register agency names and acronyms and include sub-agencies in public inspection. Set false to match only direct slugs in public inspection.",
           "format": "boolean",
           "isRequired": false,
           "default": "true"
@@ -110,7 +110,7 @@
         },
         {
           "name": "REGULATIONS_RESOLVE_AGENCIES",
-          "description": "Accept Federal Register agency names and acronyms alongside slugs. Set false for slug-only filters.",
+          "description": "Resolve Federal Register agency names and acronyms and include sub-agencies in public inspection. Set false to match only direct slugs in public inspection.",
           "format": "boolean",
           "isRequired": false,
           "default": "true"
