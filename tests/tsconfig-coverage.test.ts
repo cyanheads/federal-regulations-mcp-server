@@ -14,18 +14,30 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-function readConfig(name: string): { include?: string[] } {
-  return JSON.parse(readFileSync(new URL(`../${name}`, import.meta.url), 'utf-8')) as {
-    include?: string[];
-  };
+function readConfig(name: string): unknown {
+  return JSON.parse(readFileSync(new URL(`../${name}`, import.meta.url), 'utf-8'));
 }
 
 describe('typecheck coverage', () => {
   it('typechecks every hand-written directory, not just src', () => {
-    expect(readConfig('tsconfig.json').include).toEqual(['src/**/*', 'scripts/**/*', 'tests/**/*']);
+    expect(readConfig('tsconfig.json')).toMatchObject({
+      compilerOptions: { noEmit: true, tsBuildInfoFile: '.tsbuildinfo' },
+      include: ['src/**/*', 'scripts/**/*', 'tests/**/*'],
+    });
+  });
+
+  it('typechecks scripts independently without reusing the main cache', () => {
+    expect(readConfig('tsconfig.scripts.json')).toMatchObject({
+      extends: './tsconfig.json',
+      compilerOptions: { noEmit: true, tsBuildInfoFile: '.tsbuildinfo.scripts' },
+      include: ['scripts/**/*.ts'],
+    });
   });
 
   it('keeps the build emitting src alone', () => {
-    expect(readConfig('tsconfig.build.json').include).toEqual(['src/**/*']);
+    expect(readConfig('tsconfig.build.json')).toMatchObject({
+      compilerOptions: { noEmit: false, tsBuildInfoFile: '.tsbuildinfo.build' },
+      include: ['src/**/*'],
+    });
   });
 });
