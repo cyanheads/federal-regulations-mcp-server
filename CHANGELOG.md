@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.8.1](changelog/0.8.x/0.8.1.md) — 2026-12-22
+
+Federal Register searches can count matches by category or period, and document lookups can retrieve provisional filings before publication.
+
 ## [0.8.0](changelog/0.8.x/0.8.0.md) — 2026-12-15 · ⚠️ Breaking
 
 Comment cursors let you retrieve more than 10,000 Regulations.gov comments posted on the same day.

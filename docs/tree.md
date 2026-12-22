@@ -1,6 +1,6 @@
 # federal-regulations-mcp-server - Directory Structure
 
-Generated on: 2026-12-15 12:46:13
+Generated on: 2026-12-22 14:54:34
 
 ```text
 federal-regulations-mcp-server/
@@ -184,7 +184,9 @@ federal-regulations-mcp-server/
 │   ├── services/
 │   │   ├── ecfr/
 │   │   │   ├── cite.ts
+│   │   │   ├── corrections.ts
 │   │   │   ├── ecfr-service.ts
+│   │   │   ├── read-details.ts
 │   │   │   ├── read-section.ts
 │   │   │   ├── types.ts
 │   │   │   └── xml.ts
@@ -203,6 +205,8 @@ federal-regulations-mcp-server/
 │   │   │   ├── regulations-gov-service.ts
 │   │   │   └── types.ts
 │   │   ├── character-references.ts
+│   │   ├── field-errors.ts
+│   │   ├── printed-inputs.ts
 │   │   ├── request-budget.ts
 │   │   ├── script-notation.ts
 │   │   ├── text-window.ts
@@ -237,6 +241,7 @@ federal-regulations-mcp-server/
 │   ├── services/
 │   │   ├── agency-resolver.test.ts
 │   │   ├── character-references.test.ts
+│   │   ├── ecfr-corrections.test.ts
 │   │   ├── ecfr-mirror.test.ts
 │   │   ├── ecfr-service.test.ts
 │   │   ├── ecfr-xml.test.ts
@@ -251,6 +256,7 @@ federal-regulations-mcp-server/
 │   │   ├── browse-cfr.contract.test.ts
 │   │   ├── browse-cfr.tool.test.ts
 │   │   ├── comment-cursor.test.ts
+│   │   ├── document-identity.test.ts
 │   │   ├── error-contracts.test.ts
 │   │   ├── federal-register-contract.test.ts
 │   │   ├── find-comments.tool.test.ts
@@ -265,6 +271,8 @@ federal-regulations-mcp-server/
 │   │   ├── list-public-inspection.tool.test.ts
 │   │   ├── markdown-formatting.test.ts
 │   │   ├── paging.test.ts
+│   │   ├── printed-inputs.test.ts
+│   │   ├── register-extensions.test.ts
 │   │   ├── search-dockets.tool.test.ts
 │   │   ├── search-rules-citation.test.ts
 │   │   ├── search-rules.tool.test.ts
