@@ -15,6 +15,7 @@ import { escapeMarkdownInline, markdownLink } from '@cyanheads/mcp-ts-core/utils
 import { easternToday } from '@/services/federal-register/comment-period.js';
 import { getFederalRegisterService } from '@/services/federal-register/federal-register-service.js';
 import type { OpenCommentType } from '@/services/federal-register/types.js';
+import { normalizeInputs } from '@/services/printed-inputs.js';
 import { getRegulationsGovService } from '@/services/regulations-gov/regulations-gov-service.js';
 import { agencyNotice } from './agency-notice.js';
 import { isoDate } from './date-input.js';
@@ -60,7 +61,7 @@ export const listOpenCommentsTool = tool('regulations_list_open_comments', {
       .array(z.string())
       .optional()
       .describe(
-        'Federal Register agency slugs such as "environmental-protection-agency". By default, exact catalog names and acronyms such as "EPA" also resolve case-insensitively. A shared acronym resolves only when it has a sole top-level match. If a value fails, use agencies[].slug from a result. One unrecognized value fails the whole request.',
+        'Federal Register agency slugs such as "environmental-protection-agency". By default, catalog names, unique variants such as "Department of Energy" (including optional country prefixes and "&" for "and"), and acronyms such as "EPA" also resolve case-insensitively. A shared acronym resolves only when it has a sole top-level match. If a value fails, use agencies[].slug from a result. One unrecognized value fails the whole request.',
       ),
     significant: z
       .boolean()
@@ -90,7 +91,7 @@ export const listOpenCommentsTool = tool('regulations_list_open_comments', {
     asOf: z
       .string()
       .describe(
-        'The "today" the open window was computed from — the current date in US Eastern time (ISO 8601). A comment period stays open through 11:59 PM Eastern on its close date.',
+        'The cutoff for open periods and days remaining — the current date in US Eastern time (ISO 8601). A comment period stays open through 11:59 PM Eastern on its close date.',
       ),
     keyed: z
       .boolean()
@@ -167,11 +168,17 @@ export const listOpenCommentsTool = tool('regulations_list_open_comments', {
               .describe(
                 'Regulations.gov document ID — pass as document_object_id to regulations_find_comments for the comments filed on this document. Null when absent.',
               ),
+            commentCountCheckedAt: z
+              .string()
+              .nullable()
+              .describe(
+                'ISO 8601 time the Federal Register checked Regulations.gov, or null when unknown.',
+              ),
             commentCount: z
               .number()
               .nullable()
               .describe(
-                'Comments Regulations.gov received on this document, or null when the Federal Register supplies no count. Can exceed the comment records regulations_find_comments lists.',
+                'Comments Regulations.gov received on this document as of commentCountCheckedAt, or null when the Federal Register supplies no count. Can exceed the comment records regulations_find_comments lists.',
               ),
             commentUrl: z
               .string()
@@ -233,7 +240,8 @@ export const listOpenCommentsTool = tool('regulations_list_open_comments', {
     },
   ],
 
-  async handler(input, ctx) {
+  async handler(raw, ctx) {
+    const { input } = normalizeInputs(raw, ctx);
     const fr = getFederalRegisterService();
     const keyed = getRegulationsGovService().hasKey();
     // A period runs through its close day in Eastern time, so the window opens on
@@ -331,7 +339,7 @@ export const listOpenCommentsTool = tool('regulations_list_open_comments', {
       const significance = formatSignificant(r.significant) ?? 'no determination';
       const parts = r.cfrReferences.map((c) => `${c.title} CFR ${c.part}`).join(', ');
       lines.push(
-        `| ${escapePipes(r.title)} [FR ${r.documentNumber}] | ${r.type} | ${escapePipes(formatAgencies(r.agencies))} | ${r.publicationDate} | ${r.commentsCloseOn} | ${r.daysRemaining} | ${count} | ${escapePipes(docket)} | ${escapePipes(regulationsGov.join(' · ') || '—')}${commentLink} | ${significance} | ${escapePipes(parts || '—')} |`,
+        `| ${escapePipes(r.title)} [FR ${r.documentNumber}] | ${r.type} | ${escapePipes(formatAgencies(r.agencies))} | ${r.publicationDate} | ${r.commentsCloseOn} | ${r.daysRemaining} | ${count}${r.commentCountCheckedAt ? ` (checked ${r.commentCountCheckedAt})` : ''} | ${escapePipes(docket)} | ${escapePipes(regulationsGov.join(' · ') || '—')}${commentLink} | ${significance} | ${escapePipes(parts || '—')} |`,
       );
     }
     return [{ type: 'text', text: lines.join('\n') }];

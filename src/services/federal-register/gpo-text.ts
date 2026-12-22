@@ -47,6 +47,18 @@ const identity = (text: string): string => text;
  * run. Decode source text only after recognizing tags, so escaped tags stay literal.
  */
 export function renderGpoText(text: string, decode = identity): string {
+  /**
+   * In 01-59 the first of two complementary groups includes the boundary.
+   * The same code closes a DOI in 2024-07773 and means > in 03-56.
+   * Leave isolated comparisons ambiguous. Match before decoding escaped tags.
+   */
+  text = text
+    .replace(/<ls-thn-eq>(?=([\d,]+)\s+([a-zA-Z]+);[^;<>]*>\s*\1\s+\2\b)/g, '≤')
+    .replace(/((?:<\d+::|aid-)[a-zA-Z0-9]+)<ls-thn-eq>(?=\d+\.\d+)/g, '$1>')
+    .replaceAll('<ls-thn-eq>=', '>=')
+    .replaceAll('<greek-i>', '#')
+    .replaceAll('<greek-m>', 'μ')
+    .replaceAll('<plus-minus>', '±');
   const tags = scanTags(text);
   if (!tags.length) return decode(text);
 

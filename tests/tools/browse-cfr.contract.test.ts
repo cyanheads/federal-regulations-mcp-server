@@ -1574,6 +1574,21 @@ describe('versions mode lists the dates a part or section changed (#67)', () => 
       'No version of part 141 of title 40 was issued on or after 2099-01-01. Omit changed_since to list its whole history; if that is empty too, verify the cite with mode "structure".',
     );
     expect(body).toContain('latest amendment: none');
+    expect(markdownText(body)).toContain('Omit changed_since to list its whole history');
+  });
+
+  it.each([undefined, '  '])('keeps a title history retry valid with part %j', async (part) => {
+    const { out, text: body } = await versions({
+      part,
+      changed_since: '2099-01-01',
+      per_page: 2001,
+    });
+    expect(out.versions).toEqual([]);
+    for (const surface of [out.notice, markdownText(body)]) {
+      expect(surface).toContain('Requested per_page 2001; applied per_page 2000');
+      expect(surface).toContain('Move changed_since earlier or specify a part');
+      expect(surface).not.toContain('Omit changed_since');
+    }
   });
 
   it('rejects a changed_since that is no calendar day before any request', async () => {

@@ -7,6 +7,20 @@ import { bestCpuMs } from '../helpers/cpu-time.js';
 describe('GPO inline text', () => {
   it.each([
     ['PM<INF>2.5</INF>', 'PM_2.5'],
+    ['Limit <ls-thn-eq>10,000', 'Limit <ls-thn-eq>10,000'],
+    [
+      'Systems serving\n   <ls-thn-eq>10,000\n  persons;\n  2002--Selected\n  systems serving >\n  10,000 persons.',
+      'Systems serving\n   ≤10,000\n  persons;\n  2002--Selected\n  systems serving >\n  10,000 persons.',
+    ],
+    ['occurring O<INF>3</INF> (<ls-thn-eq> 90 percent)', 'occurring O_3 (<ls-thn-eq> 90 percent)'],
+    ['<ls-thn-eq>50 units; large > 50 units', '≤50 units; large > 50 units'],
+    ['<ls-thn-eq>50 units; large > 60 units', '<ls-thn-eq>50 units; large > 60 units'],
+    ['<ls-thn-eq>50 units; large > 50 sites', '<ls-thn-eq>50 units; large > 50 sites'],
+    ['<12::other<ls-thn-eq>2.0.co', '<12::other>2.0.co'],
+    ['Webinar <greek-i>6. <plus-minus> 30', 'Webinar #6. ± 30'],
+    ['<greek-m>g/L <greek-m>S/cm <greek-M>', 'μg/L μS/cm <greek-M>'],
+    ['aid-sim491<ls-thn-eq>3.0 <ls-thn-eq>= 90', 'aid-sim491>3.0 >= 90'],
+    ['&lt;greek-i&gt; <GREEK-I> <custom>', '&lt;greek-i&gt; <GREEK-I> <custom>'],
     ['CO<inf>2</inf>e 10<SUP>−8</SUP>', 'CO_{2}e 10^−8'],
     ['A<sup> x\r\n y </sup>z', 'A ^{x\r\n y} z'],
     ['10<SUP>−<INF>8</INF></SUP>', '10^−8'],

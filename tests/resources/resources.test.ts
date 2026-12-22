@@ -27,7 +27,13 @@ vi.mock('@/services/federal-register/federal-register-service.js', () => ({
   getFederalRegisterService: () => ({ getDocument, listPendingPartRules }),
 }));
 vi.mock('@/services/ecfr/ecfr-service.js', () => ({
-  getEcfrService: () => ({ getSectionText, hierarchyPath, isLatestIssue, latestIssueDate }),
+  getEcfrService: () => ({
+    getSectionText,
+    hierarchyPath,
+    isLatestIssue,
+    latestIssueDate,
+    titleCorrections: async () => [],
+  }),
   today: () => '2026-06-13',
 }));
 vi.mock('@/services/ecfr-mirror/ecfr-mirror.js', () => ({
@@ -44,6 +50,12 @@ const { cfrSectionResource } = await import(
 );
 
 const detail: FrDocumentDetail = {
+  prePublication: false,
+  filedAt: null,
+  pdfUrl: null,
+  numPages: null,
+  editorialNote: null,
+  commentCountCheckedAt: null,
   documentNumber: '2025-14555',
   title: 'A Rule',
   type: 'Rule',

@@ -12,6 +12,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline, markdownLink } from '@cyanheads/mcp-ts-core/utils';
 import { getFederalRegisterService } from '@/services/federal-register/federal-register-service.js';
+import { foldSearch, normalizeInputs } from '@/services/printed-inputs.js';
 import { agencyNotice } from './agency-notice.js';
 import { isoDate } from './date-input.js';
 import { escapePipes, formatAgencies, formatCount } from './format-utils.js';
@@ -31,7 +32,7 @@ const TYPE_LABELS = {
 export const listPublicInspectionTool = tool('regulations_list_public_inspection', {
   title: 'regulations_list_public_inspection',
   description:
-    'List Federal Register documents currently filed for public inspection before formal publication — regular filings posted the prior business day and special filings posted earlier. Omit date for the latest public-inspection list, or pass a specific YYYY-MM-DD date to inspect a historical day (federal business days from late 2011 onward; weekends, holidays, and future dates are empty). Filter locally by document type, special vs. regular filing, issuing agency, and keywords across title and agency names. Keyless. Each row carries a documentNumber that chains into regulations_get_document once the issue publishes (calling regulations_get_document beforehand returns not_found), along with pre-publication pdfUrl and htmlUrl links.',
+    'List Federal Register documents currently filed for public inspection before formal publication — regular filings posted the prior business day and special filings posted earlier. Omit date for the latest public-inspection list, or pass a specific YYYY-MM-DD date to inspect a historical day (federal business days from late 2011 onward; weekends, holidays, and future dates are empty). Filter locally by document type, special vs. regular filing, issuing agency, and keywords across title and agency names. Keyless. Each row carries a documentNumber that chains into regulations_get_document before or after publication, along with pre-publication pdfUrl and htmlUrl links.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     date: z
@@ -50,7 +51,7 @@ export const listPublicInspectionTool = tool('regulations_list_public_inspection
       .array(z.string())
       .optional()
       .describe(
-        'Match any listed agency or its sub-agencies at any depth. Pass Federal Register slugs, exact names or acronyms such as "EPA" (case-insensitive). Unknown values and shared acronyms without a sole top-level match fail with invalid_filter. If catalog lookup is disabled or unavailable, only direct slug matches count.',
+        'Match any listed agency or its sub-agencies at any depth. Pass Federal Register slugs, names (including unique variants such as "Department of Energy", optional country prefixes and "&" for "and") or acronyms such as "EPA" (case-insensitive). Unknown values and shared acronyms without a sole top-level match fail with invalid_filter. If catalog lookup is disabled or unavailable, only direct slug matches count.',
       ),
     type: z
       .array(z.enum(['PRORULE', 'RULE', 'NOTICE', 'PRESDOCU']))
@@ -95,7 +96,7 @@ export const listPublicInspectionTool = tool('regulations_list_public_inspection
             documentNumber: z
               .string()
               .describe(
-                'Federal Register document number — chains into regulations_get_document once published (returns not_found beforehand).',
+                'Federal Register document number — chains into regulations_get_document before or after publication.',
               ),
             title: z.string().describe('Document title (trimmed).'),
             type: z
@@ -118,6 +119,12 @@ export const listPublicInspectionTool = tool('regulations_list_public_inspection
                   .describe('One issuing agency.'),
               )
               .describe('Issuing agencies.'),
+            editorialNote: z
+              .string()
+              .nullable()
+              .describe(
+                'Complete editorial note from the Federal Register, including any withdrawal, or null if absent.',
+              ),
             filingType: z
               .string()
               .nullable()
@@ -131,7 +138,9 @@ export const listPublicInspectionTool = tool('regulations_list_public_inspection
             publicationDate: z
               .string()
               .nullable()
-              .describe('Scheduled Federal Register publication date (ISO 8601), or null.'),
+              .describe(
+                'Scheduled Federal Register publication date (ISO 8601), or null if unknown. A withdrawal can leave this null. Read editorialNote to confirm.',
+              ),
             docketNumbers: z
               .array(z.string())
               .describe('Docket numbers listed on the filing (frequently empty pre-publication).'),
@@ -192,7 +201,8 @@ export const listPublicInspectionTool = tool('regulations_list_public_inspection
     },
   ],
 
-  async handler(input, ctx) {
+  async handler(raw, ctx) {
+    const { input } = normalizeInputs(raw, ctx);
     const fr = getFederalRegisterService();
     const date = input.date || undefined;
     const rawAgencies = input.agencies?.map((a) => a.trim()).filter(Boolean);
@@ -217,7 +227,11 @@ export const listPublicInspectionTool = tool('regulations_list_public_inspection
     }
     const expectedFiling =
       input.special_filing === undefined ? undefined : input.special_filing ? 'special' : 'regular';
-    const queryWords = input.query?.trim().toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+    const queryWords = foldSearch(input.query ?? '')
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
 
     const filtered = day.results.filter((row) => {
       if (allowedTypes && !allowedTypes.has(row.type)) return false;
@@ -229,7 +243,9 @@ export const listPublicInspectionTool = tool('regulations_list_public_inspection
         return false;
       }
       if (queryWords.length > 0) {
-        const haystack = [row.title, ...row.agencies.map((a) => a.name)].join(' ').toLowerCase();
+        const haystack = foldSearch(
+          [row.title, ...row.agencies.map((a) => a.name)].join(' '),
+        ).toLowerCase();
         if (!queryWords.every((word) => haystack.includes(word))) return false;
       }
       return true;
@@ -279,8 +295,8 @@ export const listPublicInspectionTool = tool('regulations_list_public_inspection
       '**Federal Register public-inspection filings**',
       `Regular filings updated: ${result.regularFilingsUpdatedAt ?? '—'} · Special filings updated: ${result.specialFilingsUpdatedAt ?? '—'}`,
       '',
-      '| Title | Type | Agency | Filing | Filed | Publishes | Pages | Dockets | Links |',
-      '|---|---|---|---|---|---|---|---|---|',
+      '| Title | Type | Agency | Filing | Filed | Publishes | Pages | Dockets | Links | Editorial note |',
+      '|---|---|---|---|---|---|---|---|---|---|',
     ];
     for (const r of result.results) {
       const dockets = r.docketNumbers.length ? escapePipes(r.docketNumbers.join('; ')) : '—';
@@ -291,7 +307,7 @@ export const listPublicInspectionTool = tool('regulations_list_public_inspection
         .filter(Boolean)
         .join(' · ');
       lines.push(
-        `| ${escapePipes(r.title)} [FR ${escapePipes(r.documentNumber)}] | ${escapePipes(r.type)} | ${escapePipes(formatAgencies(r.agencies))} | ${escapePipes(r.filingType ?? '—')} | ${escapePipes(r.filedAt ?? '—')} | ${escapePipes(r.publicationDate ?? '—')} | ${r.numPages ?? '—'} | ${dockets} | ${links || '—'} |`,
+        `| ${escapePipes(r.title)} [FR ${escapePipes(r.documentNumber)}] | ${escapePipes(r.type)} | ${escapePipes(formatAgencies(r.agencies))} | ${escapePipes(r.filingType ?? '—')} | ${escapePipes(r.filedAt ?? '—')} | ${escapePipes(r.publicationDate ?? '—')} | ${r.numPages ?? '—'} | ${dockets} | ${links || '—'} | ${escapePipes(r.editorialNote ?? '—')} |`,
       );
     }
     return [{ type: 'text', text: lines.join('\n') }];

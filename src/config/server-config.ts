@@ -59,6 +59,7 @@ const ServerConfigSchema = z.object({
     .describe(
       'Serve a per_page or max_chars above its ceiling at the ceiling, with a notice. false advertises and enforces the ceiling as a schema maximum instead.',
     ),
+  normalizeInputs: z.stringbool().default(true),
   resolveAgencies: z
     .stringbool()
     .default(true)
@@ -100,6 +101,7 @@ export function getServerConfig(): ServerConfig {
     ecfrMirrorRefreshCron: 'ECFR_MIRROR_REFRESH_CRON',
     ecfrMirrorTitles: 'ECFR_MIRROR_TITLES',
     clampLimits: 'REGULATIONS_CLAMP_LIMITS',
+    normalizeInputs: 'REGULATIONS_NORMALIZE_INPUTS',
     resolveAgencies: 'REGULATIONS_RESOLVE_AGENCIES',
   });
   return _config;

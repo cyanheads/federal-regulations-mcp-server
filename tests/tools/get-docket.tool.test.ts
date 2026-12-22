@@ -44,6 +44,7 @@ const docket: DocketResult = {
       objectId: '0900006484111111',
       title: 'NPRM',
       documentType: 'Proposed Rule',
+      subtype: null,
       postedDate: '2025-05-01',
       frDocNum: '2025-14555',
       commentEndDate: '2025-08-01',
@@ -64,6 +65,10 @@ function documents(n: number): DocketResult['documents'] {
 
 /** EPA-HQ-OW-2022-0114-3084 as Regulations.gov served it on 2026-10-29. */
 const mainFileDocument: DocumentDetailResult = {
+  subtype: null,
+  reasonWithdrawn: null,
+  commentEndDate: null,
+  commentPeriodOpen: null,
   documentId: 'EPA-HQ-OW-2022-0114-3084',
   docketId: 'EPA-HQ-OW-2022-0114',
   title: '2024 Economic Analysis for the Final PFAS NPDWR',
@@ -183,6 +188,144 @@ describe('getDocketTool', () => {
 
   describe('paging surface', () => {
     beforeEach(() => hasKey.mockReturnValue(true));
+
+    it('passes a trimmed case-sensitive subtype and displays the row and independent counts', async () => {
+      getDocket.mockResolvedValue({
+        ...docket,
+        documents: [{ ...docket.documents[0], subtype: 'Data | Report' }],
+        subtypeCounts: [{ subtype: 'Correction', count: 12 }],
+      });
+      const result = await runToolContract(getDocketTool, {
+        docket_id: docket.docketId,
+        subtype: ' Data | Report ',
+      });
+      expect(getDocket).toHaveBeenCalledWith(
+        expect.objectContaining({ subtype: 'Data | Report' }),
+        expect.anything(),
+      );
+      expect(result.structuredContent).toMatchObject({
+        documents: [{ subtype: 'Data | Report' }],
+        subtypeCounts: [{ subtype: 'Correction', count: 12 }],
+      });
+      expect(contentText(result)).toContain('Data \\| Report');
+      expect(contentText(result)).toContain('Correction: 12');
+    });
+
+    it('renders document detail with a closed window and a replacement ID', async () => {
+      getDocument.mockResolvedValue({
+        ...mainFileDocument,
+        subtype: 'NPRM',
+        commentEndDate: '2025-10-07T03:59:59Z',
+        commentPeriodOpen: false,
+        withdrawn: true,
+        reasonWithdrawn: 'See FAA-2025-1908-0023',
+      });
+      const result = await runToolContract(getDocketTool, {
+        document_id: mainFileDocument.documentId,
+        subtype: '  ',
+      });
+      expect(result.structuredContent).toMatchObject({
+        document: {
+          subtype: 'NPRM',
+          commentEndDate: '2025-10-07T03:59:59Z',
+          commentPeriodOpen: false,
+          reasonWithdrawn: 'See FAA-2025-1908-0023',
+        },
+      });
+      for (const value of ['NPRM', '2025-10-07T03:59:59Z (closed)', 'See FAA-2025-1908-0023'])
+        expect(contentText(result)).toContain(value);
+    });
+
+    it.each([
+      [
+        { docket_id: docket.docketId, subtype: 'Data,Report' },
+        'subtype_contains_comma',
+        'search_term can miss matches',
+      ],
+      [
+        { document_id: mainFileDocument.documentId, subtype: 'Data' },
+        'filter_requires_list_mode',
+        'docket_id',
+      ],
+    ] as const)('rejects %j before fetching', async (input, reason, hint) => {
+      const result = await runToolContract(getDocketTool, input);
+      expect(result.structuredContent).toMatchObject({
+        error: { data: { reason, recovery: { hint: expect.stringContaining(hint) } } },
+      });
+      expect(contentText(result)).toContain(hint);
+      expect(getDocket).not.toHaveBeenCalled();
+      expect(getDocument).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { subtypeCounts: undefined },
+      { subtypeCounts: [] },
+      { subtypeCounts: [{ subtype: 'Correction', count: 1 }] },
+      {
+        subtypeCounts: [
+          { subtype: 'Correction', count: 2 },
+          { subtype: 'Press, Notice', count: 1 },
+        ],
+      },
+    ])(
+      'explains a subtype miss with available labels when known (%j)',
+      async ({ subtypeCounts }) => {
+        getDocket.mockResolvedValue({
+          ...docket,
+          documentCount: 0,
+          documents: [],
+          ...(subtypeCounts && { subtypeCounts }),
+        });
+        const result = await runToolContract(getDocketTool, {
+          docket_id: docket.docketId,
+          subtype: 'invalid',
+          document_types: ['Rule'],
+        });
+        expect(result.structuredContent).toMatchObject({
+          documentCount: 0,
+          totalPages: 0,
+          notice: expect.stringContaining('invalid'),
+        });
+        const text = contentText(result);
+        if (subtypeCounts?.length) {
+          expect(result.structuredContent).toMatchObject({
+            notice: expect.stringContaining('Correction'),
+          });
+          if (subtypeCounts.length === 2) {
+            expect(text).toContain('Press, Notice');
+            expect(text).toContain('search_term');
+          } else expect(text).not.toContain('search_term');
+        } else if (subtypeCounts) expect(text).toContain('Subtype counts: none');
+        else expect(result.structuredContent).not.toHaveProperty('subtypeCounts');
+      },
+    );
+
+    it.each([
+      {
+        page: 2,
+        total: 2,
+        expected: { totalPages: 1, notice: expect.stringContaining('past the end') },
+      },
+      { page: 1, total: 201, expected: { totalPages: 40, truncated: true, cap: 200, nextPage: 2 } },
+    ])(
+      'uses the filtered total $total for paging even with larger subtype counts',
+      async ({ page, total, expected }) => {
+        getDocket.mockResolvedValue({
+          ...docket,
+          documentCount: total,
+          documents: page === 2 ? [] : documents(5),
+          subtypeCounts: [{ subtype: 'Other', count: 800 }],
+        });
+        const result = await runToolContract(getDocketTool, {
+          docket_id: docket.docketId,
+          subtype: 'Report',
+          page,
+          per_page: 5,
+        });
+        expect(result.structuredContent).toMatchObject(expected);
+        expect(contentText(result)).toContain('Other: 800');
+      },
+    );
 
     it('answers an empty filtered docket with the document_types notice on both surfaces', async () => {
       getDocket.mockResolvedValue({ ...docket, documentCount: 0, documents: [] });

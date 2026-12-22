@@ -32,6 +32,7 @@ import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
 import { createFetchMock, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { REQUEST_BUDGET_MS } from '@/services/request-budget.js';
+import { markdownText } from '../helpers/markdown-text.js';
 import { readResourceError } from '../helpers/read-resource.js';
 
 /**
@@ -1299,6 +1300,52 @@ describe('invalid_filter reaches the caller', () => {
     expect(error.code).toBe(-32602);
     expect(error.data?.reason).toBeUndefined();
   });
+
+  it.each(['constructor', '__proto__', 'toString'])(
+    'handles an unknown field named %s as data',
+    async (field) => {
+      serveEverything(() => rejected({ [field]: 'unrecognized' }));
+      const { error, text } = surfaces(await runToolContract(searchRulesTool, { query: 'ozone' }));
+      expect(error.code).toBe(-32007);
+      expect(error.data?.reason).toBe('invalid_filter');
+      expect(error.data?.parameters).toEqual([field]);
+      expect(markdownText(text)).toContain(field);
+      expect(text).toContain('Correct or drop the named parameter and retry.');
+    },
+  );
+
+  it.each(['register', 'ecfr'])(
+    'preserves the %s 400 classification for a null response',
+    async (source) => {
+      http.route({
+        match: /titles\.json/,
+        respond: () =>
+          Response.json({
+            meta: { date: '2026-08-06' },
+            titles: [{ number: 40, name: 'Environment' }],
+          }),
+      });
+      serveEverything(() => Response.json(null, { status: 400 }));
+      const result =
+        source === 'register'
+          ? await runToolContract(searchRulesTool, { query: 'ozone' })
+          : await runToolContract(browseCfrTool, {
+              mode: 'search',
+              query: 'ozone',
+              title: 40,
+              date: '2026-07-01',
+            });
+      const { error, text } = surfaces(result);
+      expect(error.code).toBe(-32602);
+      expect(error.data?.reason).toBeUndefined();
+      expect(text).not.toContain('Internal error');
+      expect(
+        http.calls.some((c) =>
+          c.request.url.includes(source === 'register' ? '/documents.json' : '/search/v1/results'),
+        ),
+      ).toBe(true);
+    },
+  );
 
   it('keeps the framework’s classification for a list of errors naming no field', async () => {
     // The shape the Federal Register uses for a 404 body: nothing to map.

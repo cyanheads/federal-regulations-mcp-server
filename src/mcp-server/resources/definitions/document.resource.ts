@@ -12,12 +12,13 @@ import {
   normalizeFrDocumentNumber,
 } from '@/services/federal-register/document-number.js';
 import { getFederalRegisterService } from '@/services/federal-register/federal-register-service.js';
+import { normalizeInputs } from '@/services/printed-inputs.js';
 
 export const documentResource = resource('regulations://document/{documentNumber}', {
   name: 'federal-register-document',
   title: 'Federal Register document',
   description:
-    'A single Federal Register document by FR number: metadata, citation and pages, disposition notes, correction links, EO 12866 significance, presidential-document identifiers (subtype, number, signing date, president), and the cross-source handles (Regulations.gov docket and document IDs, printed docket numbers, affected CFR parts, comment count and comment URL) that chain into the search, comment, and codified-text tools. Omits full text and tool notices. Compare supportingDocuments with supportingDocumentsCount to spot a partial list. A null count leaves coverage unknown.',
+    'A published Federal Register document or provisional public-inspection filing by FR number. Check prePublication and editorialNote for withdrawals and provisional status. Published text controls. Empty filing lists and URLs mean unavailable. Includes metadata, citation and pages, disposition notes, correction links, EO 12866 significance, presidential-document identifiers (subtype, number, signing date, president), and the cross-source handles (Regulations.gov docket and document IDs, printed docket numbers, affected CFR parts, comment count, check time and comment URL) that chain into the search, comment, and codified-text tools. Omits full text and tool notices. Compare supportingDocuments with supportingDocumentsCount to spot a partial list. A null count leaves coverage unknown.',
   mimeType: 'application/json',
   /**
    * URI variables are percent-decoded once before `params` validation when
@@ -34,9 +35,9 @@ export const documentResource = resource('regulations://document/{documentNumber
     {
       reason: 'not_found',
       code: JsonRpcErrorCode.NotFound,
-      when: 'No Federal Register document exists with that number.',
+      when: 'Neither a published document nor a public-inspection filing exists with that number.',
       recovery:
-        'Verify the number via regulations_search_rules; FR numbers look like "2024-07773", or "98-1572" and "E9-25990" before 2010.',
+        'Verify the number via regulations_search_rules or regulations_list_public_inspection. FR numbers look like "2024-07773", or "98-1572" and "E9-25990" before 2010.',
     },
     {
       reason: 'upstream_unavailable',
@@ -46,7 +47,8 @@ export const documentResource = resource('regulations://document/{documentNumber
     },
   ],
 
-  async handler(params, ctx) {
+  async handler(raw, ctx) {
+    const { input: params } = normalizeInputs(raw, ctx);
     const service = getFederalRegisterService();
     const detail = await service.getDocument(
       normalizeFrDocumentNumber(params.documentNumber),

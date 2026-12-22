@@ -29,25 +29,24 @@ import {
   normalizePart,
   sectionCite,
 } from '@/services/ecfr/cite.js';
+import { correctionSchema } from '@/services/ecfr/corrections.js';
 import {
   ECFR_EARLIEST_DATE,
   getEcfrService,
   outsideCoverageMessage,
 } from '@/services/ecfr/ecfr-service.js';
+import { readDetails } from '@/services/ecfr/read-details.js';
 import { citedTitle, readSection } from '@/services/ecfr/read-section.js';
 import type { EcfrSectionIndexEntry } from '@/services/ecfr/types.js';
-import { getFederalRegisterService } from '@/services/federal-register/federal-register-service.js';
-import type { PendingPartRule } from '@/services/federal-register/types.js';
+import { normalizeInputs } from '@/services/printed-inputs.js';
 import { windowText } from '@/services/text-window.js';
 import { isoDate } from './date-input.js';
 import { clampSize, joinNotices, MAX_CHARS_LIMIT, maxCharsInput } from './size-limit.js';
 
-const NUMERIC_PART = /^\d+$/;
-
 export const getCfrSectionTool = tool('regulations_get_cfr_section', {
   title: 'regulations_get_cfr_section',
   description:
-    'Read the codified text at a CFR location via eCFR — current or as of a past date. Answers "what does 40 CFR 50.1 say today?" and "...as of 2019-01-01?". Three locations: title + part + section for one section; title + part alone for the whole part, with its Authority and Source notes, an index of its sections, and the names of its appendices; title + appendix for one appendix, passing the identifier exactly as regulations_browse_cfr emits it. A section can be written as people cite it — "61", "§ 141.61", "141.61(c)", or the full cite "40 CFR 141.61" in part 141 all read 40 CFR 141.61 — and a part as "Part 141"; the response names the identifier it read. Text comes back as a window of up to 64,000 characters (max_chars raises it to 200,000) with the total length and, when text remains, the offset to resume from; whole parts run to millions of characters, so page with offset or read a single section. eCFR retains historical versions from 2017 through the title\'s up-to-date date; a date outside that window is rejected with the window named. Current single-section reads are served from a synced local mirror when it holds the title\'s latest eCFR issue; the source is reported. Any eCFR `<XREF>` pending-amendment markers on the location are relayed in notice across all dates, and current numeric-part reads also list published Federal Register final rules on the part taking effect after the served date in pendingRules (best-effort, part-level scope).',
+    'Read the codified text at a CFR location via eCFR — current or as of a past date. Answers "what does 40 CFR 50.1 say today?" and "...as of 2019-01-01?". Three locations: title + part + section for one section; title + part alone for the whole part, with its Authority and Source notes, an index of its sections, and the names of its appendices; title + appendix for one appendix, passing the identifier exactly as regulations_browse_cfr emits it. A section can be written as people cite it — "61", "§ 141.61", "141.61(c)", or the full cite "40 CFR 141.61" in part 141 all read 40 CFR 141.61 — and a part as "Part 141"; the response names the identifier it read. Text comes back as a window of up to 64,000 characters (max_chars raises it to 200,000) with the total length and, when text remains, the offset to resume from; whole parts run to millions of characters, so page with offset or read a single section. eCFR retains historical versions from 2017 through the title\'s up-to-date date; a date outside that window is rejected with the window named. Current single-section reads are served from a synced local mirror when it holds the title\'s latest eCFR issue; the source is reported. The text stays as served. Check corrections for later eCFR fixes affecting that date and notice for incomplete checks. Any eCFR `<XREF>` pending-amendment markers on the location are relayed in notice across all dates, and current numeric-part reads also list published Federal Register final rules on the part taking effect after the served date in pendingRules (best-effort, part-level scope).',
   annotations: { readOnlyHint: true, idempotentHint: true },
   input: z.object({
     title: z
@@ -210,6 +209,12 @@ export const getCfrSectionTool = tool('regulations_get_cfr_section', {
       .describe(
         "Present on a whole-part fetch when the part has appendices — their identifiers and headings, without their text. A part's appendices routinely run several times the length of its sections, so they are not inlined; call this tool again with `appendix` set to one of these identifiers to read it. Absent means the part has no appendices; a single-section or appendix fetch never carries this field.",
       ),
+    corrections: z
+      .array(correctionSchema)
+      .optional()
+      .describe(
+        'References eCFR later corrected for the served date and location. The original text is unchanged. See notice for the date to read or an incomplete check.',
+      ),
     pendingRules: z
       .array(
         z
@@ -244,7 +249,7 @@ export const getCfrSectionTool = tool('regulations_get_cfr_section', {
       .string()
       .optional()
       .describe(
-        'That max_chars was above its ceiling, how a part or section written another way was resolved, eCFR `<XREF>` pending-amendment markers on the location, that hierarchyPath holds only the cited levels when eCFR could not supply the rest, Federal Register pendingRules degradation or >100 truncation, and guidance when the offset is at or past the end of the text.',
+        'That max_chars was above its ceiling, how a part or section written another way was resolved, eCFR `<XREF>` pending-amendment markers on the location, that hierarchyPath holds only the cited levels when eCFR could not supply the rest, applicable eCFR corrections or an incomplete check, Federal Register pendingRules degradation or >100 truncation, and guidance when the offset is at or past the end of the text.',
       ),
   },
   enrichmentTrailer: {
@@ -292,7 +297,8 @@ export const getCfrSectionTool = tool('regulations_get_cfr_section', {
     },
   ],
 
-  async handler(input, ctx) {
+  async handler(raw, ctx) {
+    const { input } = normalizeInputs(raw, ctx);
     const service = getEcfrService();
     const part = normalizePart(input.part);
     const section = input.section?.trim() || undefined;
@@ -333,7 +339,7 @@ export const getCfrSectionTool = tool('regulations_get_cfr_section', {
 
     const size = clampSize(input.max_chars, MAX_CHARS_LIMIT, 'regulations_get_cfr_section', ctx);
     const paging = { offset: input.offset ?? 0, maxChars: size.value };
-    const notices = size.notice ? [size.notice] : [];
+    const notices: (string | undefined)[] = [size.notice];
     const partRewrite = describePartRewrite(input.part, part);
     if (partRewrite) notices.push(partRewrite);
     const cutWindow = (text: string) => {
@@ -350,33 +356,6 @@ export const getCfrSectionTool = tool('regulations_get_cfr_section', {
       if (combined) ctx.enrich.notice(combined);
       return result;
     };
-    const decorateRead = async (
-      target: Parameters<typeof service.hierarchyPath>[1],
-      pendingPart: string | null,
-      date: string,
-      pendingAmendments: string[] | undefined,
-    ): Promise<{ hierarchyPath: string; pendingRules?: PendingPartRule[] }> => {
-      const shouldCheckPending =
-        !requestedDate && pendingPart !== null && NUMERIC_PART.test(pendingPart);
-      const [pathOutcome, pendingOutcome] = await Promise.allSettled([
-        service.hierarchyPath(input.title, target, date, ctx),
-        shouldCheckPending
-          ? getFederalRegisterService().listPendingPartRules(input.title, pendingPart, date, ctx)
-          : undefined,
-      ]);
-      if (pathOutcome.status === 'rejected') throw pathOutcome.reason;
-      if (pendingOutcome.status === 'rejected') throw pendingOutcome.reason;
-      const pathResult = pathOutcome.value;
-      const pendingResult = pendingOutcome.value;
-      if (pathResult.notice) notices.push(pathResult.notice);
-      if (pendingAmendments?.length) notices.push(...pendingAmendments);
-      if (pendingResult?.notice) notices.push(pendingResult.notice);
-      return {
-        hierarchyPath: pathResult.path,
-        ...(pendingResult &&
-          pendingResult.rules.length > 0 && { pendingRules: pendingResult.rules }),
-      };
-    };
 
     // Appendices are not mirrored — the index holds section text alone — so an
     // appendix read always goes to the live versioner.
@@ -390,12 +369,14 @@ export const getCfrSectionTool = tool('regulations_get_cfr_section', {
           { title: input.title, part: part ?? null, appendix },
         );
       }
-      const { hierarchyPath, pendingRules } = await decorateRead(
+      const details = await readDetails(
+        input.title,
         { part: result.part ?? undefined, appendix: result.appendix },
-        result.part,
-        result.date,
-        result.pendingAmendments,
+        result,
+        !requestedDate,
+        ctx,
       );
+      notices.push(...details.notices);
       return finish({
         cfrCite: appendixCite(result.appendix, input.title),
         title: input.title,
@@ -403,11 +384,10 @@ export const getCfrSectionTool = tool('regulations_get_cfr_section', {
         section: null,
         appendix: result.appendix,
         heading: result.heading,
-        hierarchyPath,
+        ...details.fields,
         date: result.date,
         source: 'live' as const,
         ...bodyFields(cutWindow(result.bodyText)),
-        ...(pendingRules && { pendingRules }),
       });
     }
 
@@ -434,12 +414,14 @@ export const getCfrSectionTool = tool('regulations_get_cfr_section', {
       }
       if (read.rewrite) notices.push(read.rewrite);
       const resolved = read.result.section ?? section;
-      const { hierarchyPath, pendingRules } = await decorateRead(
+      const details = await readDetails(
+        input.title,
         { part, section: resolved },
-        part,
-        read.result.date,
-        read.result.pendingAmendments,
+        read.result,
+        !requestedDate,
+        ctx,
       );
+      notices.push(...details.notices);
       return finish({
         cfrCite: sectionCite(input.title, part, resolved),
         title: input.title,
@@ -447,11 +429,10 @@ export const getCfrSectionTool = tool('regulations_get_cfr_section', {
         section: resolved,
         appendix: null,
         heading: read.result.heading,
-        hierarchyPath,
+        ...details.fields,
         date: read.result.date,
         source: read.source,
         ...bodyFields(cutWindow(read.result.bodyText)),
-        ...(pendingRules && { pendingRules }),
       });
     }
 
@@ -465,12 +446,8 @@ export const getCfrSectionTool = tool('regulations_get_cfr_section', {
         { title: input.title, part, section: null, date },
       );
     }
-    const { hierarchyPath, pendingRules } = await decorateRead(
-      { part },
-      part,
-      result.date,
-      result.pendingAmendments,
-    );
+    const details = await readDetails(input.title, { part }, result, !requestedDate, ctx);
+    notices.push(...details.notices);
     const cut = cutWindow(result.bodyText);
     return finish({
       cfrCite: `${input.title} CFR ${part}`,
@@ -479,7 +456,7 @@ export const getCfrSectionTool = tool('regulations_get_cfr_section', {
       section: null,
       appendix: null,
       heading: result.heading,
-      hierarchyPath,
+      ...details.fields,
       date: result.date,
       source: 'live' as const,
       authority: result.authority ?? null,
@@ -488,7 +465,6 @@ export const getCfrSectionTool = tool('regulations_get_cfr_section', {
       ...bodyFields(cut),
       sections: sectionsInWindow(result.sections ?? [], cut.offset, cut.offset + cut.text.length),
       ...(result.appendices ? { appendices: result.appendices } : {}),
-      ...(pendingRules && { pendingRules }),
     });
   },
 
@@ -554,6 +530,14 @@ export const getCfrSectionTool = tool('regulations_get_cfr_section', {
       for (const a of result.appendices) {
         lines.push(
           `- ${markdown().inlineCode(a.appendix).build()} — ${escapeMarkdownInline(a.heading)}`,
+        );
+      }
+    }
+    if (result.corrections) {
+      lines.push('', '## eCFR corrections');
+      for (const item of result.corrections) {
+        lines.push(
+          `- ${escapeMarkdownInline(item.cfrReference)} · error introduced ${item.errorOccurred}, corrected ${item.errorCorrected} · ${item.frCitation === null ? 'no FR citation supplied' : escapeMarkdownInline(item.frCitation)} — ${escapeMarkdownInline(item.correctiveAction)}`,
         );
       }
     }

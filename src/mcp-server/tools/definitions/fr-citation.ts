@@ -5,7 +5,7 @@
  * @module mcp-server/tools/definitions/fr-citation
  */
 
-import { z } from '@cyanheads/mcp-ts-core';
+import { printedString } from '@/services/printed-inputs.js';
 
 /**
  * Volume, "FR" (or "F.R.", either case), page. Case is spelled out in the
@@ -20,10 +20,11 @@ export const FIRST_FR_API_VOLUME = 59;
 
 /** A Federal Register page citation. A fresh schema per call keeps each field's JSON Schema inline. */
 export function frCitation() {
-  return z
-    .string()
-    .regex(FR_CITATION_PATTERN)
-    .describe('Federal Register volume and page, "89 FR 49102".');
+  return printedString(
+    'citation',
+    FR_CITATION_PATTERN,
+    'Pass volume FR page, such as "89 FR 32532".',
+  ).describe('Federal Register volume and page, "89 FR 49102".');
 }
 
 /** A citation's volume and page, or null when `text` is not one. */

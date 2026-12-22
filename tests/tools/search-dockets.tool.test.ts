@@ -115,6 +115,27 @@ describe('searchDocketsTool', () => {
   });
 
   describe('happy path and normalization', () => {
+    it('renders only populated matches, next to their own dockets', async () => {
+      http.route({
+        match: isDocketsEndpoint,
+        respond: docketListResponse(
+          [
+            { id: 'EPA-1', attributes: { highlightedContent: '<em>PFAS</em>&hellip;&nbsp;A | B' } },
+            { id: 'EPA-2', attributes: { highlightedContent: null } },
+          ],
+          2,
+        ),
+      });
+      const result = await runToolContract(searchDocketsTool, { search_term: 'PFAS' });
+      expect(result.structuredContent).toMatchObject({
+        totalCount: 2,
+        dockets: [{ docketId: 'EPA-1', highlightedContent: 'PFAS… A | B' }, { docketId: 'EPA-2' }],
+      });
+      const text = contentText(result);
+      expect(text).toContain('PFAS… A \\| B');
+      expect(text.match(/↳ Match:/g)).toHaveLength(1);
+      expect(text.indexOf('↳ Match:')).toBeLessThan(text.indexOf('EPA-2'));
+    });
     it('searches dockets by term, agency_id, and docket_type and renders both surfaces', async () => {
       http.route({
         match: isDocketsEndpoint,

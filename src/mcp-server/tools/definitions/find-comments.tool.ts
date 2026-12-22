@@ -21,6 +21,7 @@ import {
   frDocumentNumber,
   normalizeFrDocumentNumber,
 } from '@/services/federal-register/document-number.js';
+import { normalizeInputs } from '@/services/printed-inputs.js';
 import { openCommentCursor } from '@/services/regulations-gov/comment-cursor.js';
 import { getRegulationsGovService } from '@/services/regulations-gov/regulations-gov-service.js';
 import type { ResolvedDocument } from '@/services/regulations-gov/types.js';
@@ -247,12 +248,32 @@ export const findCommentsTool = tool('regulations_find_comments', {
       .describe(
         'Postmark on a mailed submission, or null — many agencies record none (detail mode).',
       ),
+    abstract: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Agency abstract, which may state a campaign’s size, or null (detail mode).'),
+    govAgency: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Government agency submitting the comment, or null (detail mode).'),
+    govAgencyType: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Type of submitting government, such as State or Tribal, or null (detail mode).'),
+    reasonWithdrawn: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Reason for withdrawal, or null (detail mode).'),
     duplicateComments: z
       .number()
       .nullable()
       .optional()
       .describe(
-        'Identical submissions this record stands for. 0 or 1 is an ordinary submission, depending on the agency; above 1 marks a mass-mail campaign record standing for that many identical submissions. Null when not recorded (detail mode).',
+        'Reported duplicate count, or null (detail mode). Even 0 or 1 can accompany a mass-mail campaign. Check subtype and abstract for the agency’s campaign description and copy count.',
       ),
     submitterName: z
       .string()
@@ -448,7 +469,8 @@ export const findCommentsTool = tool('regulations_find_comments', {
     },
   ],
 
-  async handler(input, ctx) {
+  async handler(raw, ctx) {
+    const { input, labelNotice } = normalizeInputs(raw, ctx);
     const service = getRegulationsGovService();
     if (!service.hasKey()) {
       // Stated rather than left to the contract's `when`, which now covers a
@@ -528,6 +550,8 @@ export const findCommentsTool = tool('regulations_find_comments', {
      * by ID or FR number resolves first, and keeps its docket for the empty notice.
      */
     const size = clampSize(input.per_page, PER_PAGE, 'regulations_find_comments', ctx);
+    const inputNotice = joinNotices(size.notice, labelNotice);
+    if (labelNotice) ctx.enrich.notice(inputNotice);
     const perPage = size.value;
     const cursor = token
       ? openCommentCursor(
@@ -619,7 +643,7 @@ export const findCommentsTool = tool('regulations_find_comments', {
             : 'The docket exists, but no comments have been posted to it — check that its comment period has opened.'
           : "Comments often attach to the docket's primary document — widen to the docket this object ID was listed in with docket_id, or check the comment period has opened.";
       ctx.enrich.notice(
-        joinNotices(size.notice, `No comments found for ${target}.`, loosen, widen),
+        joinNotices(inputNotice, `No comments found for ${target}.`, loosen, widen),
       );
     } else if (cursor) {
       if (result.nextCursor) ctx.enrich({ nextCursor: result.nextCursor });
@@ -627,7 +651,7 @@ export const findCommentsTool = tool('regulations_find_comments', {
         ctx.enrich({ truncated: true });
         ctx.enrich.notice(
           joinNotices(
-            size.notice,
+            inputNotice,
             `Incomplete coverage. One modification second fills all ${REGULATIONS_GOV_PAGE_CEILING} pages, so the cursor cannot advance.`,
             perPage < PER_PAGE.max
               ? `Restart with cursor "*" and per_page ${PER_PAGE.max}.`
@@ -638,7 +662,7 @@ export const findCommentsTool = tool('regulations_find_comments', {
     } else if (span.pastEnd) {
       ctx.enrich.notice(
         joinNotices(
-          size.notice,
+          inputNotice,
           `Page ${input.page} is past the end: ${formatCount(total)} comments matched, so the last page is ${span.totalPages} at per_page ${perPage}.`,
         ),
       );
@@ -650,7 +674,7 @@ export const findCommentsTool = tool('regulations_find_comments', {
         ceiling: REGULATIONS_GOV_PAGE_CEILING,
       });
       const guidance = [
-        size.notice,
+        inputNotice,
         `Only ${formatCount(span.reachable)} of ${formatCount(total)} comments are reachable: Regulations.gov serves ${REGULATIONS_GOV_PAGE_CEILING} pages of ${perPage}.`,
         raise,
         'Restart with cursor "*" and omit page to walk the same set in modification order. To narrow the set, use posted_after / posted_before or search_term.',
@@ -685,6 +709,13 @@ export const findCommentsTool = tool('regulations_find_comments', {
       lines.push(
         `attachmentOnly: ${result.attachmentOnly ? 'yes' : 'no'} · withdrawn: ${result.withdrawn ? 'yes' : 'no'} · restrictReason: ${escapeMarkdownInline(result.restrictReason ?? 'none')} · duplicateComments: ${result.duplicateComments ?? '—'}`,
       );
+      if (result.govAgency != null)
+        lines.push(`govAgency: ${escapeMarkdownInline(result.govAgency)}`);
+      if (result.govAgencyType != null)
+        lines.push(`govAgencyType: ${escapeMarkdownInline(result.govAgencyType)}`);
+      if (result.reasonWithdrawn != null)
+        lines.push(`reasonWithdrawn: ${escapeMarkdownInline(result.reasonWithdrawn)}`);
+      if (result.abstract != null) lines.push(`Abstract: ${escapeMarkdownInline(result.abstract)}`);
       lines.push('');
       if (result.duplicateComments != null && result.duplicateComments > 1) {
         lines.push(

@@ -56,6 +56,7 @@ import {
   mirrorScope,
   mirrorSearch,
 } from '@/services/ecfr-mirror/ecfr-mirror.js';
+import { normalizeInputs } from '@/services/printed-inputs.js';
 import { isoDate } from './date-input.js';
 import { clampSize, joinNotices, perPageInput, type SizeLimit } from './size-limit.js';
 
@@ -517,7 +518,8 @@ export const browseCfrTool = tool('regulations_browse_cfr', {
     },
   ],
 
-  async handler(input, ctx) {
+  async handler(raw, ctx) {
+    const { input } = normalizeInputs(raw, ctx);
     const service = getEcfrService();
 
     // A part scopes nothing on its own — part numbers repeat across titles, the
@@ -596,9 +598,11 @@ export const browseCfrTool = tool('regulations_browse_cfr', {
         ctx.enrich.notice(
           joinNotices(
             size.notice,
-            changedSince
-              ? `No version of ${where} was issued on or after ${changedSince}. Omit changed_since to list its whole history; if that is empty too, verify the cite with mode "structure".`
-              : `eCFR lists no versions of ${where}: no such ${asked ? 'section' : 'part'} exists there. Verify the cite with mode "structure", which lists a part's sections.`,
+            !part
+              ? `No version of ${where} was issued on or after ${changedSince}. Move changed_since earlier or specify a part to list its whole history.`
+              : changedSince
+                ? `No version of ${where} was issued on or after ${changedSince}. Omit changed_since to list its whole history; if that is empty too, verify the cite with mode "structure".`
+                : `eCFR lists no versions of ${where}: no such ${asked ? 'section' : 'part'} exists there. Verify the cite with mode "structure", which lists a part's sections.`,
           ),
         );
         return output;

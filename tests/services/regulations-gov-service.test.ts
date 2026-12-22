@@ -141,6 +141,8 @@ describe('RegulationsGovService', () => {
     expect(result.documentCount).toBe(1);
     expect(result.documents[0]!.objectId).toBe('0900006484111111');
     expect(result.documents[0]!.frDocNum).toBe('2025-14555');
+    expect(result.documents[0]!.subtype).toBeNull();
+    expect(result).not.toHaveProperty('subtypeCounts');
   });
 
   describe('docket document search', () => {
@@ -155,6 +157,39 @@ describe('RegulationsGovService', () => {
 
     const documentsParams = () => new URL(String(fetchSpy.mock.calls[1]![0])).searchParams;
 
+    it.each([
+      { buckets: [], counts: [] },
+      {
+        buckets: [{ label: 'Correction', docCount: 2 }],
+        counts: [{ subtype: 'Correction', count: 2 }],
+      },
+    ])(
+      'keeps upstream buckets independent of the filtered total ($counts)',
+      async ({ buckets, counts }) => {
+        fetchSpy.mockResolvedValueOnce(jsonApiResponse({ data: {} })).mockResolvedValueOnce(
+          jsonApiResponse({
+            data: [],
+            meta: { totalElements: 0, aggregations: { subtype: buckets } },
+          }),
+        );
+        const result = await newService().getDocket(
+          {
+            docketId: 'EPA-HQ-OW-2022-0114',
+            perPage: 25,
+            page: 1,
+            documentTypes: ['Rule'],
+            subtype: 'Economic Analysis',
+            searchTerm: 'water',
+          },
+          createMockContext(),
+        );
+        expect(documentsParams().get('filter[subtype]')).toBe('Economic Analysis');
+        expect(documentsParams().get('filter[searchTerm]')).toBe('water');
+        expect(documentsParams().get('filter[documentType]')).toBe('Rule');
+        expect(result).toMatchObject({ documentCount: 0, subtypeCounts: counts });
+      },
+    );
+
     it('lists newest first and sends no search term when none is given', async () => {
       serveDocketThenDocuments();
       await newService().getDocket(
@@ -164,6 +199,7 @@ describe('RegulationsGovService', () => {
       const params = documentsParams();
       expect(params.get('sort')).toBe('-postedDate');
       expect(params.has('filter[searchTerm]')).toBe(false);
+      expect(params.has('filter[subtype]')).toBe(false);
     });
 
     it('sends a search term and drops the sort, keeping Regulations.gov relevance order', async () => {
@@ -249,6 +285,10 @@ describe('RegulationsGovService', () => {
         'attachments',
       );
       expect(doc).toEqual({
+        subtype: null,
+        reasonWithdrawn: null,
+        commentEndDate: null,
+        commentPeriodOpen: null,
         documentId: 'EPA-HQ-OW-2022-0114-3084',
         docketId: 'EPA-HQ-OW-2022-0114',
         title: '2024 Economic Analysis',
@@ -930,6 +970,53 @@ describe('RegulationsGovService', () => {
   });
 
   describe('comment detail dates and campaign count', () => {
+    const campaign = {
+      id: 'EPA-HQ-OW-2022-0114-3064',
+      attributes: {
+        subtype: 'Mass Mail Campaign',
+        duplicateComments: 1,
+        docAbstract: '51,437 similar comments',
+      },
+    };
+
+    it('keeps the reported duplicate count even on a campaign with many copies', async () => {
+      fetchSpy.mockResolvedValueOnce(jsonApiResponse({ data: campaign }));
+      const detail = await newService().getComment(campaign.id, createMockContext());
+      expect(detail).toMatchObject({ subtype: 'Mass Mail Campaign', duplicateComments: 1 });
+    });
+
+    it('preserves the agency’s campaign size as prose', async () => {
+      fetchSpy.mockResolvedValueOnce(jsonApiResponse({ data: campaign }));
+      const detail = await newService().getComment(campaign.id, createMockContext());
+      expect(detail.abstract).toBe('51,437 similar comments');
+    });
+
+    it('keeps the submitter agency and withdrawal reason separate from organization and restrictions', async () => {
+      fetchSpy.mockResolvedValueOnce(
+        jsonApiResponse({
+          data: {
+            id: 'X-1',
+            attributes: {
+              govAgency: 'Tennessee Department of Transportation',
+              govAgencyType: 'State',
+              reasonWithdrawn: 'Replaced',
+              withdrawn: true,
+              restrictReason: 'Restricted',
+            },
+          },
+        }),
+      );
+      const detail = await newService().getComment('X-1', createMockContext());
+      expect(detail).toMatchObject({
+        govAgency: 'Tennessee Department of Transportation',
+        govAgencyType: 'State',
+        organization: null,
+        withdrawn: true,
+        reasonWithdrawn: 'Replaced',
+        restrictReason: 'Restricted',
+      });
+    });
+
     it('maps the upstream receiveDate, postmarkDate, and duplicateComments', async () => {
       // Real attribute names from GET /v4/comments/EPA-HQ-OW-2022-0114-1835. The
       // normalizer read `receivedDate`, which the API never sends.
@@ -990,6 +1077,12 @@ describe('RegulationsGovService', () => {
       expect(detail.receivedDate).toBeNull();
       expect(detail.postmarkDate).toBeNull();
       expect(detail.duplicateComments).toBeNull();
+      expect(detail).toMatchObject({
+        abstract: null,
+        govAgency: null,
+        govAgencyType: null,
+        reasonWithdrawn: null,
+      });
     });
   });
 
@@ -1385,6 +1478,58 @@ describe('RegulationsGovService', () => {
   });
 
   describe('docket search', () => {
+    it('retains long and incomplete markup as text while collapsing whitespace in passages', async () => {
+      for (const n of [5_000, 20_000, 80_000]) {
+        const fragment = '<p\n'.repeat(Math.floor(n / 3));
+        fetchSpy.mockResolvedValueOnce(
+          jsonApiResponse({
+            data: [
+              { id: 'EPA-1', attributes: { highlightedContent: fragment } },
+              {
+                id: 'EPA-2',
+                attributes: {
+                  highlightedContent: '<mark>PFAS</mark>\n'.repeat(Math.floor(n / 18)),
+                },
+              },
+            ],
+          }),
+        );
+        const { dockets } = await newService().searchDockets(
+          { searchTerm: 'PFAS', page: 1, perPage: 25 },
+          createMockContext(),
+        );
+        expect(dockets[0]?.highlightedContent).toBe('<p '.repeat(Math.floor(n / 3)).trim());
+        expect(dockets[1]?.highlightedContent).toBe('PFAS '.repeat(Math.floor(n / 18)).trim());
+      }
+    });
+
+    it('keeps whole decoded passages on the matching rows only', async () => {
+      fetchSpy.mockResolvedValueOnce(
+        jsonApiResponse({
+          data: [
+            null,
+            '<p><mark><em>Water</em></mark>&hellip;&nbsp;\nPFAS</p>',
+            '<p>&nbsp;</p>',
+            undefined,
+          ].map((highlightedContent, index) => ({
+            id: `EPA-${index}`,
+            attributes: { highlightedContent },
+          })),
+          meta: { totalElements: 4 },
+        }),
+      );
+      const { dockets } = await newService().searchDockets(
+        { searchTerm: 'water', page: 1, perPage: 25 },
+        createMockContext(),
+      );
+      expect(dockets.map((d) => d.highlightedContent)).toEqual([
+        undefined,
+        'Water… PFAS',
+        undefined,
+        undefined,
+      ]);
+    });
+
     it('unwraps /v4/dockets list items without sort and omits objectId', async () => {
       fetchSpy.mockResolvedValueOnce(
         jsonApiResponse({

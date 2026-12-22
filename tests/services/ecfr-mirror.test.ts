@@ -208,6 +208,17 @@ describe('mirrorSearch', () => {
     return mod.mirrorSearch;
   }
 
+  it('matches pasted quotes locally and centers excerpts in original text with rewriting off', async () => {
+    vi.stubEnv('REGULATIONS_NORMALIZE_INPUTS', 'false');
+    const mod = await seedMirror({ held: [14] });
+    const body = `${'İ '.repeat(230)}Children’s “air–quality” standards apply.`;
+    await mod.ecfrMirror.store.applyBatch([section(14, '25', '25.12', body)], []);
+    for (const query of ['"children\'s"', '“children’s”', 'air-quality']) {
+      const page = await mod.mirrorSearch(query, 14, '25', 20, 0);
+      expect(page.results[0]?.excerpt).toContain('Children’s “air–quality” standards apply.');
+    }
+  });
+
   it('returns only the requested part when one is given', async () => {
     const mirrorSearch = await seedSections();
     const scoped = await mirrorSearch('oxygen', 14, '25', 20, 0);

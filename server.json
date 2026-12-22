@@ -29,6 +29,13 @@
           "isSecret": true
         },
         {
+          "name": "REGULATIONS_NORMALIZE_INPUTS",
+          "description": "Normalize printed identifiers, citations, dates and search text before lookup. Local text matching always folds punctuation.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "true"
+        },
+        {
           "name": "REGULATIONS_RESOLVE_AGENCIES",
           "description": "Resolve Federal Register agency names and acronyms and include sub-agencies in public inspection. Set false to match only direct slugs in public inspection.",
           "format": "boolean",
@@ -107,6 +114,13 @@
           "description": "Cron expression for an in-process eCFR mirror refresh (e.g. '0 4 * * 0'). Unset registers no job. Each run re-harvests every configured title in full, and a tick is skipped until mirror:init has completed once.",
           "format": "string",
           "isRequired": false
+        },
+        {
+          "name": "REGULATIONS_NORMALIZE_INPUTS",
+          "description": "Normalize printed identifiers, citations, dates and search text before lookup. Local text matching always folds punctuation.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "true"
         },
         {
           "name": "REGULATIONS_RESOLVE_AGENCIES",

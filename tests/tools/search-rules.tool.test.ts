@@ -32,6 +32,7 @@ const sampleRow = {
   regulationsGovDocketId: 'EPA-HQ-OAR-2025-0194',
   regulationsGovDocumentId: 'EPA-HQ-OAR-2025-0194-0001',
   commentCount: 12,
+  commentCountCheckedAt: null,
   commentUrl: 'http://www.regulations.gov/commenton/EPA-HQ-OAR-2025-0194-0001',
   regulationIdNumbers: ['2060-AV12'],
   cfrReferences: [{ title: 40, part: '50' }],

@@ -27,6 +27,7 @@ export interface FrAgency {
 
 /** Raw `regulations_dot_gov_info` block embedded in a Federal Register document. */
 export interface RawRegulationsDotGovInfo {
+  checked_regulationsdotgov_at?: string | null;
   comments_count?: number | null;
   comments_url?: string | null;
   docket_id?: string | null;
@@ -88,6 +89,10 @@ export interface RawFrDocument {
   type?: string;
 }
 
+/** Bucket dimensions supported by the document facet endpoint. */
+export const FR_FACETS = ['agency', 'type', 'topic', 'monthly', 'quarterly', 'yearly'] as const;
+export type FrFacet = (typeof FR_FACETS)[number];
+
 /** Raw search response envelope. */
 export interface RawFrSearchResponse {
   count?: number;
@@ -102,6 +107,7 @@ export interface RawFrSearchResponse {
  */
 export interface RegulationsGovHandles {
   commentCount: number | null;
+  commentCountCheckedAt: string | null;
   commentUrl: string | null;
   regulationsGovDocketId: string | null;
   regulationsGovDocumentId: string | null;
@@ -176,6 +182,7 @@ export interface AgencyResolution {
 
 /** Normalized search response. */
 export interface FrSearchResponse extends AgencyResolution {
+  facets?: Array<{ key: string; name: string; count: number }>;
   results: FrSearchResult[];
   totalCount: number;
 }
@@ -219,7 +226,9 @@ export interface FrDocumentDetail
   /** The docket numbers the Federal Register prints — what the search `docket_id` filter matches. */
   docketIds: string[];
   documentNumber: string;
+  editorialNote: string | null;
   effectiveOn: string | null;
+  filedAt: string | null;
   /** One window of the plain-text body — present only when a window was requested. */
   fullText?: string;
   /** Characters in the whole plain-text body — present with `fullText`. */
@@ -229,6 +238,9 @@ export interface FrDocumentDetail
   /** Offset `fullText` starts at in the whole body — present with `fullText`. */
   fullTextOffset?: number;
   htmlUrl: string;
+  numPages: number | null;
+  pdfUrl: string | null;
+  prePublication: boolean;
   publicationDate: string;
   rawTextUrl: string;
   regulationIdNumbers: string[];
@@ -309,6 +321,7 @@ export interface FrFilters {
 
 /** Parameters for a Federal Register document search. */
 export interface FrSearchParams extends FrFilters {
+  facet?: FrFacet | undefined;
   order: FrSearchOrder;
   page: number;
   perPage: number;
@@ -341,6 +354,7 @@ export interface RawFrPublicInspectionDocument {
   agencies?: RawFrDocument['agencies'];
   docket_numbers?: string[] | null;
   document_number?: string;
+  editorial_note?: string | null;
   filed_at?: string | null;
   filing_type?: string | null;
   html_url?: string | null;
@@ -364,6 +378,7 @@ export interface FrPublicInspectionDocument {
   agencies: FrAgency[];
   docketNumbers: string[];
   documentNumber: string;
+  editorialNote: string | null;
   filedAt: string | null;
   filingType: string | null;
   htmlUrl: string | null;

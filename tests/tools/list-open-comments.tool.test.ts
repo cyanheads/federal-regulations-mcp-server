@@ -52,6 +52,7 @@ const response: OpenCommentsResponse = {
       regulationsGovDocketId: 'EPA-2025-1',
       regulationsGovDocumentId: 'EPA-2025-1-0001',
       commentCount: 12,
+      commentCountCheckedAt: null,
       commentUrl: 'http://www.regulations.gov/commenton/EPA-2025-1-0001',
     },
     {
@@ -67,6 +68,7 @@ const response: OpenCommentsResponse = {
       regulationsGovDocketId: null,
       regulationsGovDocumentId: null,
       commentCount: 50,
+      commentCountCheckedAt: null,
       commentUrl: null,
     },
   ],
@@ -201,6 +203,7 @@ describe('listOpenCommentsTool', () => {
           regulationsGovDocketId: 'EPA-2025-1',
           regulationsGovDocumentId: 'EPA-2025-1-0001',
           commentCount: 12,
+          commentCountCheckedAt: null,
           commentUrl: 'http://www.regulations.gov/commenton/EPA-2025-1-0001',
         },
       ],
@@ -248,6 +251,7 @@ describe('listOpenCommentsTool', () => {
       regulationsGovDocketId: null,
       regulationsGovDocumentId: null,
       commentCount: null,
+      commentCountCheckedAt: null,
       commentUrl: null,
     };
 

@@ -4,15 +4,7 @@
  * @module mcp-server/tools/definitions/date-input
  */
 
-import { z } from '@cyanheads/mcp-ts-core';
-
-/** True when `value` (already `YYYY-MM-DD`) names a day that exists. */
-function isCalendarDate(value: string): boolean {
-  const ms = Date.parse(`${value}T00:00:00Z`);
-  // Runtimes differ on whether `2025-02-30` parses (V8 rolls it into March), so
-  // the round trip, not the parse, is the test.
-  return !Number.isNaN(ms) && new Date(ms).toISOString().slice(0, 10) === value;
-}
+import { printedString } from '@/services/printed-inputs.js';
 
 /**
  * An ISO 8601 date that is a real calendar day. The Federal Register answers
@@ -22,9 +14,9 @@ function isCalendarDate(value: string): boolean {
  * field's JSON Schema inline rather than shared by reference.
  */
 export function isoDate() {
-  return z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/)
-    .refine(isCalendarDate, { message: 'Not a real calendar date (YYYY-MM-DD).' })
-    .describe('ISO 8601 date (YYYY-MM-DD).');
+  return printedString(
+    'date',
+    /^\d{4}-\d{2}-\d{2}$/,
+    'Pass a date as YYYY-MM-DD, such as 2024-04-26.',
+  ).describe('ISO 8601 date (YYYY-MM-DD).');
 }

@@ -16,6 +16,7 @@ import {
   normalizeFrDocumentNumber,
 } from '@/services/federal-register/document-number.js';
 import { getFederalRegisterService } from '@/services/federal-register/federal-register-service.js';
+import { normalizeInputs } from '@/services/printed-inputs.js';
 import { documentTreatmentFields, formatDocumentTreatment } from './document-treatment.js';
 import {
   formatAgencies,
@@ -30,7 +31,7 @@ import { clampSize, joinNotices, MAX_CHARS_LIMIT, maxCharsInput } from './size-l
 export const getDocumentTool = tool('regulations_get_document', {
   title: 'regulations_get_document',
   description:
-    "Fetch one Federal Register document by its FR document number — full metadata (title, type, agencies, abstract, action, effective/comment dates, RINs, disposition notes, correction links, EO 12866 significance, and for a presidential document its subtype, number, signing date, and president) plus the cross-source handles that make this a workflow server. The output carries the Regulations.gov docket ID (chain into regulations_get_docket or regulations_find_comments), the docket numbers the Federal Register prints (chain back into regulations_search_rules as docket_id), the comment count and comment URL, and the affected CFR parts (chain into regulations_get_cfr_section). Set include_full_text only when the rule body itself is needed: it returns the plain-text body as a window of up to 64,000 characters (max_chars raises it to 200,000), with the body's total length and, when text remains, the offset to resume from. Short documents return whole; major final rules run past a million characters, so page through with offset rather than reading them in one call.",
+    "Fetch one published Federal Register document or provisional public-inspection filing by its FR document number — full metadata (title, type, agencies, abstract, action, effective/comment dates, RINs, disposition notes, correction links, EO 12866 significance, and for a presidential document its subtype, number, signing date, and president) plus the cross-source handles that make this a workflow server. The output carries the Regulations.gov docket ID (chain into regulations_get_docket or regulations_find_comments), the docket numbers the Federal Register prints (chain back into regulations_search_rules as docket_id), the comment count and comment URL, and the affected CFR parts (chain into regulations_get_cfr_section). Set include_full_text only when the rule body itself is needed: it returns the plain-text body as a window of up to 64,000 characters (max_chars raises it to 200,000), with the body's total length and, when text remains, the offset to resume from. Short documents return whole; major final rules run past a million characters, so page through with offset rather than reading them in one call.",
   annotations: { readOnlyHint: true, idempotentHint: true },
   input: z.object({
     document_number: frDocumentNumber().describe(
@@ -66,7 +67,32 @@ export const getDocumentTool = tool('regulations_get_document', {
       .describe('Abstract summary with _x subscripts and ^x superscripts, or null.'),
     action: z.string().nullable().describe('Action line (e.g. "Final rule."), or null.'),
     dates: z.string().nullable().describe('Free-text dates summary from the rule, or null.'),
-    publicationDate: z.string().describe('Publication date (ISO 8601).'),
+    publicationDate: z
+      .string()
+      .describe('Publication date (ISO 8601). For filings this is scheduled or empty if unknown.'),
+    prePublication: z
+      .boolean()
+      .describe(
+        'True for a provisional filing. Published text controls. Empty URLs and lists on filings mean unavailable.',
+      ),
+    editorialNote: z
+      .string()
+      .nullable()
+      .describe(
+        'Editorial note on the filing, including withdrawals. Null for published documents.',
+      ),
+    filedAt: z
+      .string()
+      .nullable()
+      .describe('ISO 8601 filing time if available, null for published documents.'),
+    numPages: z
+      .number()
+      .nullable()
+      .describe('Number of filing pages if listed, null for published documents.'),
+    pdfUrl: z
+      .string()
+      .nullable()
+      .describe('Public-inspection PDF if listed, null for published documents.'),
     citation: z
       .string()
       .nullable()
@@ -147,11 +173,17 @@ export const getDocumentTool = tool('regulations_get_document', {
       .describe(
         'Regulations.gov document ID — pass as document_object_id to regulations_find_comments for the comments filed on this document alone. Null when absent.',
       ),
+    commentCountCheckedAt: z
+      .string()
+      .nullable()
+      .describe(
+        'ISO 8601 time the Federal Register checked Regulations.gov, or null when unknown.',
+      ),
     commentCount: z
       .number()
       .nullable()
       .describe(
-        'Comments Regulations.gov received on this document, as the Federal Register reports it; null when the count is unavailable. Can exceed the comment records regulations_find_comments lists.',
+        'Comments Regulations.gov received on this document as of commentCountCheckedAt, as the Federal Register reports it; null when the count is unavailable. Can exceed the comment records regulations_find_comments lists.',
       ),
     commentUrl: z
       .string()
@@ -221,9 +253,9 @@ export const getDocumentTool = tool('regulations_get_document', {
     {
       reason: 'not_found',
       code: JsonRpcErrorCode.NotFound,
-      when: 'No Federal Register document exists with that number.',
+      when: 'Neither a published document nor a public-inspection filing exists with that number.',
       recovery:
-        'Verify the number via regulations_search_rules; FR numbers look like "2024-07773", or "98-1572" and "E9-25990" before 2010.',
+        'Verify the number via regulations_search_rules or regulations_list_public_inspection. FR numbers look like "2024-07773", or "98-1572" and "E9-25990" before 2010.',
       thrownBy: 'service',
     },
     {
@@ -235,7 +267,8 @@ export const getDocumentTool = tool('regulations_get_document', {
     },
   ],
 
-  async handler(input, ctx) {
+  async handler(raw, ctx) {
+    const { input } = normalizeInputs(raw, ctx);
     const windowed = input.offset !== undefined || input.max_chars !== undefined;
     if (input.include_full_text === false && windowed) {
       throw ctx.fail(
@@ -273,9 +306,18 @@ export const getDocumentTool = tool('regulations_get_document', {
 
   format: (result) => {
     const lines: string[] = [];
+    if (result.editorialNote) lines.push(escapeMarkdownInline(result.editorialNote), '');
+    lines.push(`**Pre-publication:** ${result.prePublication}`);
+    if (result.prePublication) {
+      lines.push(
+        '**Public inspection (provisional). Published text controls.** Empty lists and URLs indicate unavailable information.',
+      );
+      lines.push(`Filed: ${result.filedAt ?? 'unknown'} · Pages: ${result.numPages ?? 'unknown'}`);
+      if (result.pdfUrl) lines.push(`PDF: ${markdownLink(result.pdfUrl, result.pdfUrl)}`);
+    }
     lines.push(`**${escapeMarkdownInline(result.title)}**`);
     lines.push(
-      `**FR ${escapeMarkdownInline(result.documentNumber)}** · ${escapeMarkdownInline(result.type)} · ${escapeMarkdownInline(formatAgencies(result.agencies))} · published ${result.publicationDate}`,
+      `**FR ${escapeMarkdownInline(result.documentNumber)}** · ${escapeMarkdownInline(result.type)} · ${escapeMarkdownInline(formatAgencies(result.agencies))} · ${result.prePublication ? 'scheduled' : 'published'} ${result.publicationDate || 'unknown'}`,
     );
     const printed = formatPrintedPages(result);
     if (printed) lines.push(`**Citation:** ${escapeMarkdownInline(printed)}`);
@@ -318,6 +360,8 @@ export const getDocumentTool = tool('regulations_get_document', {
     lines.push(
       `- **Comment count:** ${result.commentCount ?? 'unknown'} → regulations_find_comments(fr_document_number="${result.documentNumber}")`,
     );
+    if (result.commentCountCheckedAt)
+      lines.push(`- **Count checked:** ${result.commentCountCheckedAt}`);
     if (result.commentUrl)
       lines.push(
         `- **Comment on Regulations.gov:** ${markdownLink(result.commentUrl, result.commentUrl)}`,
@@ -340,9 +384,12 @@ export const getDocumentTool = tool('regulations_get_document', {
     );
 
     lines.push('\n## Body');
-    lines.push(`- HTML: ${markdownLink(result.bodyHtmlUrl, result.bodyHtmlUrl)}`);
-    lines.push(`- Raw text: ${markdownLink(result.rawTextUrl, result.rawTextUrl)}`);
-    lines.push(`- Federal Register page: ${markdownLink(result.htmlUrl, result.htmlUrl)}`);
+    if (result.bodyHtmlUrl)
+      lines.push(`- HTML: ${markdownLink(result.bodyHtmlUrl, result.bodyHtmlUrl)}`);
+    if (result.rawTextUrl)
+      lines.push(`- Raw text: ${markdownLink(result.rawTextUrl, result.rawTextUrl)}`);
+    if (result.htmlUrl)
+      lines.push(`- Federal Register page: ${markdownLink(result.htmlUrl, result.htmlUrl)}`);
     if (result.fullTextLength !== undefined) {
       const start = result.fullTextOffset ?? 0;
       const end = start + (result.fullText?.length ?? 0);

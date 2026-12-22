@@ -45,6 +45,7 @@ import { sectionCite } from '@/services/ecfr/cite.js';
 import { getEcfrService } from '@/services/ecfr/ecfr-service.js';
 import type { EcfrSearchHit, EcfrSearchPage, EcfrSectionResult } from '@/services/ecfr/types.js';
 import { isCompleteXmlDocument, parseCfrXml } from '@/services/ecfr/xml.js';
+import { foldSearch } from '@/services/printed-inputs.js';
 import { ingestBudget } from '@/services/request-budget.js';
 
 /** Primary table name for the mirror. */
@@ -556,8 +557,10 @@ export async function mirrorSearch(
     ...(typeof title === 'number' ? [{ column: 'title', op: 'eq' as const, value: title }] : []),
     ...(part ? [{ column: 'part', op: 'eq' as const, value: part }] : []),
   ];
+  const tokens = foldSearch(query).replace(/["']/g, ' ').split(/\s+/).filter(Boolean);
+  const firstToken = tokens.find((token) => token.length > 2) ?? tokens[0];
   const result = await ecfrMirror.query({
-    match: toFtsQuery(query),
+    match: toFtsQuery(tokens),
     ...(filters.length > 0 ? { filters } : {}),
     sort: 'relevance',
     limit,
@@ -576,7 +579,7 @@ export async function mirrorSearch(
       appendix: null,
       heading,
       hierarchyPath: `Title ${rowTitle} › Part ${rowPart}${section ? ` › § ${section}` : ''}`,
-      excerpt: excerpt(String(row.body_text ?? ''), query),
+      excerpt: excerpt(String(row.body_text ?? ''), firstToken),
       cfrCite: section ? sectionCite(rowTitle, rowPart, section) : `${rowTitle} CFR ${rowPart}`,
     };
   });
@@ -609,25 +612,18 @@ function scopedTitles(): Set<number> | null {
  * Translate a free-text phrase into a safe FTS5 MATCH expression: quote each
  * token to neutralize FTS operators, AND-combine them.
  */
-function toFtsQuery(query: string): string {
-  const tokens = query
-    .toLowerCase()
-    .replace(/["']/g, ' ')
-    .split(/\s+/)
-    .filter((t) => t.length > 0);
+function toFtsQuery(tokens: string[]): string {
   if (tokens.length === 0) return '""';
   return tokens.map((t) => `"${t}"`).join(' AND ');
 }
 
 /** Build a short excerpt centered on the first query-token match. */
-function excerpt(body: string, query: string): string {
+function excerpt(body: string, firstToken: string | undefined): string {
   const flat = body.replace(/\s+/g, ' ').trim();
   if (flat.length <= 320) return flat;
-  const firstToken = query
-    .toLowerCase()
-    .split(/\s+/)
-    .find((t) => t.length > 2);
-  const idx = firstToken ? flat.toLowerCase().indexOf(firstToken) : -1;
+  // Unicode lowercase expands İ to i plus a combining dot, shifting every later offset.
+  const lower = (s: string) => s.replaceAll('İ', 'i').toLowerCase();
+  const idx = firstToken ? lower(foldSearch(flat)).indexOf(lower(firstToken)) : -1;
   if (idx === -1) return `${flat.slice(0, 320)}…`;
   const start = Math.max(0, idx - 120);
   return `${start > 0 ? '…' : ''}${flat.slice(start, start + 320)}…`;

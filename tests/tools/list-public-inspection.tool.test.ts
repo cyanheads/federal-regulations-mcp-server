@@ -651,6 +651,7 @@ describe('listPublicInspectionTool', () => {
         type: string;
         agencies: Array<{ name: string; slug: string | null }>;
         filingType: string | null;
+        editorialNote: string | null;
         filedAt: string | null;
         publicationDate: string | null;
         docketNumbers: string[];
@@ -665,6 +666,7 @@ describe('listPublicInspectionTool', () => {
       type: 'Unknown',
       agencies: [],
       filingType: null,
+      editorialNote: null,
       filedAt: null,
       publicationDate: null,
       docketNumbers: [],
@@ -704,6 +706,7 @@ describe('listPublicInspectionTool', () => {
         {
           documentNumber: '2026-11111',
           title: 'Rule *A* | Section B',
+          editorialNote: null,
           type: 'Rule',
           agencies: [{ name: 'Dept | One', slug: 'dept-one' }],
           filingType: 'regular',

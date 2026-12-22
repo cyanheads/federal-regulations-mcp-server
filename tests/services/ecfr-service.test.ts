@@ -1243,7 +1243,7 @@ describe('EcfrService', () => {
  * `fetchWithTimeout` is the only thing faked — the attempt deadline, the retry
  * loop, the request budget, and the classification all run for real.
  */
-describe('EcfrService.hierarchyPath when ancestry fails (#71)', () => {
+describe('EcfrService ancestry and corrections (#71, #113)', () => {
   const NOTICE =
     "hierarchyPath lists only the cited levels (title, part, section or appendix): eCFR's hierarchy lookup failed, so the chapter, subchapter, and subpart are missing. Retry the call for the full path.";
   const SECTION_141_61 = { part: '141', section: '141.61' };
@@ -1388,8 +1388,59 @@ describe('EcfrService.hierarchyPath when ancestry fails (#71)', () => {
 
     expect(await service.hierarchyPath(40, SECTION_141_61, '2026-10-26', ctx)).toEqual({
       path: 'Title 40 › Chapter I › Subchapter D › Part 141 › Subpart G › § 141.61',
+      subpart: 'G',
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('caches a successful correction list for one day, independently per title', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(() => Promise.resolve(jsonResponse({ ecfr_corrections: [] })));
+    const read = (title: number) => service.titleCorrections(title, createMockContext());
+    expect(await read(40)).toEqual([]);
+    await vi.advanceTimersByTimeAsync(86_399_999);
+    await read(40);
+    await read(14);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await read(40);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      'https://www.ecfr.gov/api/admin/v1/corrections/title/14.json',
+    );
+  });
+
+  it.each([8000, 1500])(
+    'bounds a stalled corrections lookup to %i ms without retrying',
+    async (remaining) => {
+      vi.useFakeTimers();
+      hangEveryCall();
+      const ctx = createMockContext();
+      requestBudget(ctx);
+      await vi.advanceTimersByTimeAsync(remaining === 8000 ? 0 : REQUEST_BUDGET_MS - remaining);
+      const pending = service.titleCorrections(40, ctx);
+      await vi.advanceTimersByTimeAsync(remaining);
+      expect(await pending).toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0]?.[1]).toBe(remaining);
+    },
+  );
+
+  it('propagates cancellation during the corrections body read and leaves the cache cold', async () => {
+    const controller = new AbortController();
+    const ctx = createMockContext({ signal: controller.signal });
+    const response = jsonResponse({ ecfr_corrections: [] });
+    const readBody = response.text.bind(response);
+    vi.spyOn(response, 'text').mockImplementation(() => {
+      controller.abort(new DOMException('client left', 'AbortError'));
+      return readBody();
+    });
+    fetchMock
+      .mockResolvedValueOnce(response)
+      .mockResolvedValueOnce(jsonResponse({ ecfr_corrections: [] }));
+    await expect(service.titleCorrections(40, ctx)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(await service.titleCorrections(40, createMockContext())).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('gives up on a hung ancestry request at its own 8-second deadline, after one attempt', async () => {

@@ -13,6 +13,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
+import { normalizeInputs, printedString } from '@/services/printed-inputs.js';
 import { getRegulationsGovService } from '@/services/regulations-gov/regulations-gov-service.js';
 import {
   escapePipes,
@@ -41,20 +42,60 @@ const fileFormatSchema = z
   })
   .describe('One downloadable file format.');
 
+const documentFields = {
+  subtype: z.string().nullable().describe('Agency-defined document subtype, or null.'),
+  commentEndDate: z
+    .string()
+    .nullable()
+    .describe(
+      'The UTC instant the comment period ends, or null. Periods end at 11:59 PM Eastern, so "2023-05-31T03:59:59Z" is the close date 2023-05-30 the Federal Register prints.',
+    ),
+  commentPeriodOpen: z
+    .boolean()
+    .nullable()
+    .describe(
+      "Whether the document is open for comment now, as Regulations.gov reports it (its openForComment); null when Regulations.gov doesn't say.",
+    ),
+};
+
+const COMMA_ADVICE =
+  'For labels containing commas, search_term can miss matches. Page through the docket without subtype or search_term and check each document’s subtype.';
+
+function subtypeAdvice(counts: Array<{ subtype: string }> | undefined): string {
+  if (!counts?.length) return 'Drop subtype to broaden the search.';
+  const labels = counts.map(({ subtype }) => subtype);
+  const commaHint = labels.some((label) => label.includes(',')) ? ` ${COMMA_ADVICE}` : '';
+  return `Available subtypes (case-sensitive): ${labels.join(' · ')}.${commaHint}`;
+}
+
 export const getDocketTool = tool('regulations_get_docket', {
   title: 'regulations_get_docket',
   description:
-    'Pull a rulemaking docket from Regulations.gov by docket ID (e.g. "EPA-HQ-OAR-2025-0194") — the docket\'s metadata (title, agency, RIN, abstract) and the documents filed in it (NPRM, final rule, supporting materials) — or read one document by document_id for its file download URLs and attachments, which a docket listing does not carry. Provide exactly one of docket_id / document_id. The docket is the folder holding a rule\'s whole paper trail; each returned document\'s objectId feeds regulations_find_comments. A docket often contains hundreds of supporting materials — find one with search_term, or filter document_types to "Proposed Rule"/"Rule" for the rule documents themselves. Requires REGULATIONS_GOV_API_KEY (free at https://api.data.gov/signup/); the Federal Register and eCFR tools work without it.',
+    'Provide exactly one of docket_id / document_id. A Regulations.gov docket ID (e.g. "EPA-HQ-OAR-2025-0194") returns metadata and filed documents. Narrow by search_term, document_types or an exact subtype from subtypeCounts. Some agencies file a proposed rule as "Notice". Each document’s objectId feeds regulations_find_comments. Use document_id to read one document with its download URLs and attachments. Requires REGULATIONS_GOV_API_KEY (free at https://api.data.gov/signup/). The Federal Register and eCFR tools work without it.',
   annotations: { readOnlyHint: true, idempotentHint: true },
   input: z.object({
     docket_id: z
-      .union([z.literal(''), z.string().regex(REGULATIONS_GOV_ID).describe('A docket ID.')])
+      .union([
+        z.literal(''),
+        printedString(
+          'docket_id',
+          REGULATIONS_GOV_ID,
+          'Pass a docket ID such as EPA-HQ-OW-2022-0114.',
+        ).describe('A docket ID.'),
+      ])
       .optional()
       .describe(
         'List mode: Regulations.gov docket ID (e.g. "EPA-HQ-OAR-2025-0194"). Obtain from regulationsGovDocketId on a regulations_search_rules or regulations_list_open_comments row, or docketId from regulations_get_document. The printed docketIds on those tools are not always Regulations.gov IDs ("REG-101355-26" is the IRS\'s own number for docket IRS-2026-0925). Exactly one of docket_id / document_id.',
       ),
     document_id: z
-      .union([z.literal(''), z.string().regex(REGULATIONS_GOV_ID).describe('A document ID.')])
+      .union([
+        z.literal(''),
+        printedString(
+          'document_id',
+          REGULATIONS_GOV_ID,
+          'Pass a document ID such as EPA-HQ-OW-2022-0114-0027.',
+        ).describe('A document ID.'),
+      ])
       .optional()
       .describe(
         'Detail mode: one document by Regulations.gov document ID (e.g. "EPA-HQ-OW-2022-0114-3084") — documentId from a docket listing, or regulationsGovDocumentId from regulations_get_document. Returns its download URLs and attachments. Pass it alone, without docket_id or the list filters.',
@@ -69,7 +110,13 @@ export const getDocketTool = tool('regulations_get_docket', {
       .array(z.enum(['Proposed Rule', 'Rule', 'Notice', 'Supporting & Related Material', 'Other']))
       .optional()
       .describe(
-        'List mode: filter the docket\'s documents to these types. Omit for all. A docket often contains hundreds of "Supporting & Related Material" items — filter to "Proposed Rule"/"Rule" to find the rule documents.',
+        'List mode: filter documents by type. Some agencies file a proposed rule as "Notice". Omit for all.',
+      ),
+    subtype: z
+      .string()
+      .optional()
+      .describe(
+        `List mode: one case-sensitive agency label from subtypeCounts, e.g. "Economic Analysis". ${COMMA_ADVICE}`,
       ),
     per_page: perPageInput(
       PER_PAGE,
@@ -120,7 +167,20 @@ export const getDocketTool = tool('regulations_get_docket', {
       .number()
       .optional()
       .describe(
-        'Documents in the docket matching search_term and document_types, before pagination (list mode).',
+        'Documents matching search_term, document_types and subtype before pagination (list mode).',
+      ),
+    subtypeCounts: z
+      .array(
+        z
+          .object({
+            subtype: z.string().describe('Agency-defined subtype label.'),
+            count: z.number().describe('Documents with this subtype.'),
+          })
+          .describe('One subtype and its document count.'),
+      )
+      .optional()
+      .describe(
+        'Counts for this docket after search_term and document_types, before subtype filtering and pagination. Documents with no subtype may be omitted. Absent when unavailable (list mode).',
       ),
     documents: z
       .array(
@@ -141,18 +201,7 @@ export const getDocketTool = tool('regulations_get_docket', {
               .describe(
                 'Federal Register document number — chains back into regulations_get_document. Null when absent.',
               ),
-            commentEndDate: z
-              .string()
-              .nullable()
-              .describe(
-                'The UTC instant the comment period ends, or null. Periods end at 11:59 PM Eastern, so "2023-05-31T03:59:59Z" is the close date 2023-05-30 the Federal Register prints.',
-              ),
-            commentPeriodOpen: z
-              .boolean()
-              .nullable()
-              .describe(
-                "Whether the document is open for comment now, as Regulations.gov reports it (its openForComment); null when Regulations.gov doesn't say.",
-              ),
+            ...documentFields,
             withdrawn: z.boolean().describe('True when the document was withdrawn.'),
           })
           .describe('One document filed in the docket.'),
@@ -191,6 +240,8 @@ export const getDocketTool = tool('regulations_get_docket', {
             'True when the document was withdrawn; null when Regulations.gov does not say.',
           ),
         abstract: z.string().nullable().describe('Document abstract, or null.'),
+        ...documentFields,
+        reasonWithdrawn: z.string().nullable().describe('Reason for withdrawal, or null.'),
         pageCount: z
           .number()
           .nullable()
@@ -289,9 +340,15 @@ export const getDocketTool = tool('regulations_get_docket', {
     {
       reason: 'filter_requires_list_mode',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'search_term or document_types was given with document_id, which reads one document and takes no filters.',
+      when: 'search_term, subtype or document_types was given with document_id, which reads one document and takes no filters.',
       recovery:
         'Drop the filters to read the document by document_id, or replace document_id with docket_id to list the documents the filters match.',
+    },
+    {
+      reason: 'subtype_contains_comma',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'Regulations.gov splits subtype at commas, even inside a single label.',
+      recovery: COMMA_ADVICE,
     },
     {
       reason: 'not_found',
@@ -318,7 +375,8 @@ export const getDocketTool = tool('regulations_get_docket', {
     },
   ],
 
-  async handler(input, ctx) {
+  async handler(raw, ctx) {
+    const { input, labelNotice } = normalizeInputs(raw, ctx);
     const service = getRegulationsGovService();
     if (!service.hasKey()) {
       // Stated rather than left to the contract's `when`, which now covers a
@@ -336,6 +394,7 @@ export const getDocketTool = tool('regulations_get_docket', {
     const documentInput = input.document_id || undefined;
     const searchTerm = input.search_term?.trim() || undefined;
     const documentTypes = input.document_types?.length ? input.document_types : undefined;
+    const subtype = input.subtype?.trim() || undefined;
 
     if (documentInput) {
       if (docketInput) {
@@ -344,9 +403,11 @@ export const getDocketTool = tool('regulations_get_docket', {
           'regulations_get_docket takes docket_id or document_id, not both.',
         );
       }
-      const filters = [searchTerm && 'search_term', documentTypes && 'document_types'].filter(
-        Boolean,
-      );
+      const filters = [
+        searchTerm && 'search_term',
+        documentTypes && 'document_types',
+        subtype && 'subtype',
+      ].filter(Boolean);
       if (filters.length > 0) {
         throw ctx.fail(
           'filter_requires_list_mode',
@@ -366,15 +427,19 @@ export const getDocketTool = tool('regulations_get_docket', {
       return { mode: 'detail' as const, document };
     }
     if (!docketInput) throw ctx.fail('target_required');
+    if (subtype?.includes(',')) throw ctx.fail('subtype_contains_comma');
 
     const docketId = docketInput.toUpperCase();
     const size = clampSize(input.per_page, PER_PAGE, 'regulations_get_docket', ctx);
+    const inputNotice = joinNotices(size.notice, labelNotice);
+    if (labelNotice) ctx.enrich.notice(inputNotice);
     const perPage = size.value;
     const result = await service.getDocket(
       {
         docketId,
         searchTerm,
         documentTypes,
+        subtype,
         perPage,
         page: input.page,
       },
@@ -382,7 +447,7 @@ export const getDocketTool = tool('regulations_get_docket', {
     );
 
     /** The active filters as a phrase after "documents" — the document_types part first, as before. */
-    const scope = `${documentTypes ? ' of the requested document_types' : ''}${searchTerm ? ` matching "${searchTerm}"` : ''}`;
+    const scope = `${documentTypes ? ' of the requested document_types' : ''}${subtype ? ` with subtype "${subtype}"` : ''}${searchTerm ? ` matching "${searchTerm}"` : ''}`;
     const total = result.documentCount;
     const span = pageSpan({
       total,
@@ -398,18 +463,20 @@ export const getDocketTool = tool('regulations_get_docket', {
     if (total === 0) {
       ctx.enrich.notice(
         joinNotices(
-          size.notice,
-          searchTerm
-            ? `Docket ${docketId} returned no documents${scope}. Loosen or drop ${documentTypes ? 'search_term / document_types' : 'search_term'} to see the docket's other documents.`
-            : documentTypes
-              ? `Docket ${docketId} returned no documents for the requested document_types. Drop the document_types filter to see all.`
-              : `Docket ${docketId} returned no documents.`,
+          inputNotice,
+          subtype
+            ? `Docket ${docketId} returned no documents${scope}. ${subtypeAdvice(result.subtypeCounts)}`
+            : searchTerm
+              ? `Docket ${docketId} returned no documents${scope}. Loosen or drop ${documentTypes ? 'search_term / document_types' : 'search_term'} to see the docket's other documents.`
+              : documentTypes
+                ? `Docket ${docketId} returned no documents for the requested document_types. Drop the document_types filter to see all.`
+                : `Docket ${docketId} returned no documents.`,
         ),
       );
     } else if (span.pastEnd) {
       ctx.enrich.notice(
         joinNotices(
-          size.notice,
+          inputNotice,
           `Page ${input.page} is past the end: docket ${docketId} holds ${formatCount(total)} documents${scope}, so the last page is ${span.totalPages} at per_page ${perPage}.`,
         ),
       );
@@ -421,7 +488,7 @@ export const getDocketTool = tool('regulations_get_docket', {
         ceiling: REGULATIONS_GOV_PAGE_CEILING,
       });
       const guidance = [
-        size.notice,
+        inputNotice,
         `Only ${formatCount(span.reachable)} of ${formatCount(total)} documents are reachable: Regulations.gov serves ${REGULATIONS_GOV_PAGE_CEILING} pages of ${perPage}.`,
         raise,
         `${raise ? 'Or narrow' : 'Narrow'} with search_term or document_types to bring the rest within reach.`,
@@ -449,6 +516,11 @@ export const getDocketTool = tool('regulations_get_docket', {
       lines.push(
         `Object ID (→ find_comments): ${d.objectId ? `\`${d.objectId}\`` : '—'} · pages: ${d.pageCount ?? '—'} · restrictReasonType: ${escapeMarkdownInline(d.restrictReasonType ?? 'none')}`,
       );
+      lines.push(
+        `Subtype: ${escapeMarkdownInline(d.subtype ?? '—')} · Comments close: ${formatCommentPeriod(d.commentEndDate, d.commentPeriodOpen)}`,
+      );
+      if (d.reasonWithdrawn != null)
+        lines.push(`reasonWithdrawn: ${escapeMarkdownInline(d.reasonWithdrawn)}`);
       if (d.abstract) lines.push(`\n${escapeMarkdownInline(d.abstract)}`);
       lines.push('\n## Files');
       lines.push(
@@ -471,18 +543,24 @@ export const getDocketTool = tool('regulations_get_docket', {
       );
       lines.push(`Docket object ID: ${result.objectId ?? '—'}`);
       if (result.abstract) lines.push(`\n${escapeMarkdownInline(result.abstract)}`);
+      if (result.subtypeCounts) {
+        const counts = result.subtypeCounts.map(
+          ({ subtype, count }) => `${escapeMarkdownInline(subtype)}: ${formatCount(count)}`,
+        );
+        lines.push(`Subtype counts: ${counts.join(' · ') || 'none'} (before subtype filtering)`);
+      }
       lines.push(
         `\n**${result.documentCount ?? '—'} documents** (showing ${result.documents.length}):\n`,
       );
       lines.push(
-        '| Type | Title | Posted | Comments Close | Document ID (→ document_id) | Object ID (→ find_comments) |',
+        '| Type | Subtype | Title | Posted | Comments Close | Document ID (→ document_id) | Object ID (→ find_comments) |',
       );
-      lines.push('|---|---|---|---|---|---|');
+      lines.push('|---|---|---|---|---|---|---|');
       for (const doc of result.documents) {
         const fr = doc.frDocNum ? ` [FR ${doc.frDocNum}]` : '';
         const wd = doc.withdrawn ? ' (withdrawn)' : '';
         lines.push(
-          `| ${doc.documentType} | ${escapePipes(doc.title)}${fr}${wd} | ${doc.postedDate} | ${formatCommentPeriod(doc.commentEndDate, doc.commentPeriodOpen)} | ${doc.documentId} | \`${doc.objectId}\` |`,
+          `| ${escapePipes(doc.documentType)} | ${escapePipes(doc.subtype ?? '—')} | ${escapePipes(doc.title)}${fr}${wd} | ${doc.postedDate} | ${formatCommentPeriod(doc.commentEndDate, doc.commentPeriodOpen)} | ${doc.documentId} | \`${doc.objectId}\` |`,
         );
       }
     }

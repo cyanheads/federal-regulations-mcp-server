@@ -117,6 +117,7 @@ describe('upstream text in tool Markdown', () => {
       regulationsGovDocketId: null,
       regulationsGovDocumentId: null,
       commentCount: null,
+      commentCountCheckedAt: null,
       commentUrl: null,
       regulationIdNumbers: [],
       cfrReferences: [],
@@ -140,6 +141,11 @@ describe('upstream text in tool Markdown', () => {
       .join('');
     const detail = getDocumentTool.format!({
       ...row,
+      prePublication: false,
+      editorialNote: null,
+      filedAt: null,
+      pdfUrl: null,
+      numPages: null,
       action: null,
       dates: null,
       docketId: null,
@@ -198,6 +204,10 @@ describe('upstream text in tool Markdown', () => {
         docketId: 'EPA-HQ-OW-2022-0114',
         title: upstream,
         documentType: 'Supporting & Related Material',
+        subtype: upstream,
+        reasonWithdrawn: upstream,
+        commentEndDate: null,
+        commentPeriodOpen: null,
         postedDate: '2024-04-26T04:00:00Z',
         frDocNum: null,
         objectId: '0900006485000001',
@@ -219,6 +229,7 @@ describe('upstream text in tool Markdown', () => {
     const text = blocks.map((block) => (block.type === 'text' ? block.text : '')).join('');
     expect(markdownText(text)).toContain(upstream);
     expect(markdownText(text)).toContain(`file withheld · restrictReasonType: ${upstream}`);
+    expect(markdownText(text)).toContain(`reasonWithdrawn: ${upstream}`);
     const links = parser
       .parse(text, {})
       .flatMap((token) => token.children ?? [])
@@ -253,6 +264,7 @@ describe('upstream text in tool Markdown', () => {
           agencies: [{ name: inline, slug: 'test-agency' }],
           filingType: 'special',
           filedAt: '2026-12-02T17:10:00.000-05:00',
+          editorialNote: null,
           publicationDate: '2026-12-07',
           docketNumbers: [],
           pdfUrl: 'https://public-inspection.federalregister.gov/2026-24712.pdf',

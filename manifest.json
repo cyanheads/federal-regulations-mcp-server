@@ -26,6 +26,7 @@
         "NODE_ENV": "production",
         "REGULATIONS_GOV_API_KEY": "${user_config.regulations_gov_api_key}",
         "REGULATIONS_CLAMP_LIMITS": "${user_config.clamp_limits}",
+        "REGULATIONS_NORMALIZE_INPUTS": "${user_config.normalize_inputs}",
         "REGULATIONS_RESOLVE_AGENCIES": "${user_config.resolve_agencies}"
       }
     }
@@ -43,6 +44,13 @@
       "sensitive": true,
       "required": false,
       "default": ""
+    },
+    "normalize_inputs": {
+      "type": "boolean",
+      "title": "Normalize printed inputs",
+      "description": "Normalize printed identifiers, citations, dates and search text before lookup. Local text matching always folds punctuation.",
+      "required": false,
+      "default": true
     },
     "resolve_agencies": {
       "type": "boolean",

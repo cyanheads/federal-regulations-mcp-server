@@ -128,6 +128,10 @@ const http = createFetchMock();
 function serveVersioner(full: (req: FullRequest) => Response | null): void {
   http.route(
     {
+      match: /admin\/v1\/corrections\/title\/\d+\.json$/,
+      respond: () => Response.json({ ecfr_corrections: [] }),
+    },
+    {
       match: /versioner\/v1\/titles\.json/,
       respond: () => Response.json(TITLES),
     },
@@ -1672,6 +1676,223 @@ describe('bodyText is one bounded window (#29)', () => {
     expect(out.bodyTextLength).toBe(100_000);
     expect(out.bodyTextNextOffset).toBe(64_000);
     expect(out).not.toHaveProperty('notice');
+  });
+});
+
+describe('eCFR corrections on the served version (#113)', () => {
+  const section = { title: 40, part: '141', section: '141.61' };
+  const ref = (cfr_reference: string, hierarchy: Record<string, string>) => ({
+    cfr_reference,
+    hierarchy: { title: '40', version_type: 'section', ...hierarchy },
+  });
+  const self = ref('40 CFR 141.61', { section: '141.61' });
+  const row = {
+    error_occurred: '2026-06-15',
+    error_corrected: '2026-07-13',
+    fr_citation: '91 FR 16498',
+    corrective_action: 'Restored [text] *verbatim*.',
+    cfr_references: [self],
+  };
+  const correction = {
+    cfrReference: '40 CFR 141.61',
+    correctiveAction: 'Restored [text] *verbatim*.',
+    errorOccurred: '2026-06-15',
+    errorCorrected: '2026-07-13',
+    frCitation: '91 FR 16498',
+  };
+  const endpoint = '/api/admin/v1/corrections/title/40.json';
+  function serveCorrections(...records: unknown[]) {
+    http.route({
+      match: (r) => new URL(r.url).pathname === endpoint,
+      respond: () => Response.json({ ecfr_corrections: records }),
+    });
+  }
+
+  it('checks both date bounds on every window without changing the section text', async () => {
+    serveCorrections(row, { ...row, error_occurred: null });
+    serveVersioner(() => xml(XML_141_61));
+    for (const [date, affected] of [
+      ['2026-06-01', false],
+      ['2026-06-15', true],
+      ['2026-07-01', true],
+      ['2026-07-13', false],
+    ] as const) {
+      const result = await runToolContract(getCfrSectionTool, {
+        ...section,
+        date,
+        offset: 7,
+        max_chars: 500,
+      });
+      const out = structured(result);
+      expect(out).toMatchObject({
+        bodyTextLength: 8956,
+        bodyTextOffset: 7,
+        bodyTextNextOffset: 507,
+      });
+      const rendered = markdownText(text(result));
+      if (affected) {
+        expect(out.corrections).toEqual([correction]);
+        expect(out.notice).toContain('date="2026-07-13"');
+        for (const field of Object.values(correction)) expect(rendered).toContain(field);
+        expect(rendered).toContain('date="2026-07-13"');
+      } else {
+        expect(out.corrections).toBeUndefined();
+        expect(out.notice).toBeUndefined();
+        expect(rendered).not.toContain(correction.correctiveAction);
+      }
+    }
+    expect(http.calls.filter((c) => new URL(c.request.url).pathname === endpoint)).toHaveLength(1);
+    expect(pendingRulesRequests()).toHaveLength(0);
+  });
+
+  it('matches the resolved section, its part and its own subpart on both reads', async () => {
+    serveCorrections({
+      ...row,
+      error_corrected: '2026-09-18',
+      fr_citation: null,
+      cfr_references: [
+        self,
+        ref('40 CFR Part 141', { part: '141' }),
+        ref('40 CFR Part 141 Subpart G', { part: '141', subpart: 'G' }),
+        ref('other subpart', { part: '141', subpart: 'F' }),
+        ref('sibling', { part: '141', section: '141.62' }),
+        ref('other part', { part: '14' }),
+        ref('other title', { title: '14', part: '141' }),
+        ref('appendix', { part: '141', appendix: 'Appendix A to Part 141' }),
+      ],
+    });
+    http.route({
+      match: /\/ancestry\//,
+      respond: () =>
+        Response.json({
+          ancestors: [
+            { type: 'part', identifier: '141' },
+            { type: 'subpart', identifier: 'G' },
+            { type: 'section', identifier: '141.61' },
+          ],
+        }),
+    });
+    http.route({
+      match: /\/api\/v1\/documents\.json/,
+      respond: () =>
+        Response.json({
+          count: 1,
+          results: [
+            {
+              document_number: '2026-21051',
+              citation: '91 FR 65461',
+              effective_on: '2026-12-14',
+              title: 'Significant New Use Rules (26-1)',
+            },
+          ],
+        }),
+    });
+    serveVersioner(() => xml(XML_141_61));
+    mirrorReady.mockResolvedValue(true);
+    mirrorGetSection.mockResolvedValue({
+      ...section,
+      heading: 'Heading',
+      date: '2026-09-17',
+      bodyText: 'Original text.',
+      pendingAmendments: ['Amendment marker.'],
+    });
+    const result = await runToolContract(getCfrSectionTool, section);
+    const out = structured(result);
+    const wire = await readResourceOverWire(cfrSectionResource, 'regulations://cfr/40/141/141.61');
+    expect(wire.error).toBeUndefined();
+    const resource = JSON.parse(wire.result?.contents?.[0]?.text ?? '{}');
+    const refs = ['40 CFR 141.61', '40 CFR Part 141', '40 CFR Part 141 Subpart G'];
+    for (const surface of [out, resource]) {
+      expect(surface.corrections).toEqual(
+        refs.map((cfrReference) => ({
+          ...correction,
+          cfrReference,
+          errorCorrected: '2026-09-18',
+          frCitation: null,
+        })),
+      );
+      expect(surface.bodyText).toBe('Original text.');
+      expect(surface.pendingRules).toMatchObject([{ documentNumber: '2026-21051' }]);
+      expect(surface.notice).toContain('Amendment marker.');
+      expect(surface.notice).toContain('date="2026-09-18"');
+    }
+    for (const name of refs) expect(markdownText(text(result))).toContain(name);
+    expect(markdownText(text(result))).toContain('2026-21051');
+    // The resource reuses both successful lists on the same service instances.
+    expect(pendingRulesRequests()).toHaveLength(1);
+    expect(http.calls.filter((c) => new URL(c.request.url).pathname === endpoint)).toHaveLength(1);
+  });
+
+  it('includes every reference in the part but only the named appendix on an appendix read', async () => {
+    serveCorrections({
+      ...row,
+      cfr_references: [
+        ref('A-1', { part: '50', appendix: 'Appendix A-1 to Part 50' }),
+        ref('A', { part: '50', appendix: 'Appendix A to Part 50' }),
+        ref('part', { part: '50' }),
+        ref('section', { section: '50.1' }),
+        ref('other', { part: '500' }),
+      ],
+    });
+    serveVersioner((req) =>
+      xml(
+        req.appendix
+          ? APPENDIX_XML
+          : partXml('50', [{ id: '50.1', heading: '§ 50.1 One.', body: 'Text.' }]),
+      ),
+    );
+    for (const [extra, names] of [
+      [{}, ['A-1', 'A', 'part', 'section']],
+      [{ appendix: 'Appendix A-1 to Part 50' }, ['A-1']],
+    ] as const) {
+      const result = await runToolContract(getCfrSectionTool, {
+        title: 40,
+        part: '50',
+        date: '2026-07-01',
+        ...extra,
+      });
+      expect(structured(result).corrections).toEqual(
+        names.map((cfrReference) => ({ ...correction, cfrReference })),
+      );
+      expect(markdownText(text(result))).toContain('Restored [text] *verbatim*.');
+    }
+  });
+
+  it('retains known corrections but explains an unverifiable subpart', async () => {
+    serveCorrections({
+      ...row,
+      cfr_references: [self, ref('unknown', { part: '141', subpart: 'G' })],
+    });
+    http.route({ match: /\/ancestry\//, respond: () => new Response(null, { status: 503 }) });
+    serveVersioner(() => xml(XML_141_61));
+    const result = await runToolContract(getCfrSectionTool, { ...section, date: '2026-07-01' });
+    expect(structured(result).corrections).toEqual([correction]);
+    for (const surface of [structured(result).notice, markdownText(text(result))]) {
+      expect(surface).toContain('hierarchyPath');
+      expect(surface).toContain('could not check subpart');
+    }
+  });
+
+  it('keeps the read and retries the check after failures and malformed responses', async () => {
+    const replies = [
+      new Response(null, { status: 503 }),
+      Response.json({}),
+      Response.json({ ecfr_corrections: [row] }),
+    ];
+    http.route({
+      match: (r) => new URL(r.url).pathname === endpoint,
+      respond: () => replies.shift()!,
+    });
+    serveVersioner(() => xml(XML_141_61));
+    const read = () => runToolContract(getCfrSectionTool, { ...section, date: '2026-07-01' });
+    for (let i = 0; i < 2; i++) {
+      const result = await read();
+      expect(structured(result).bodyTextLength).toBe(8956);
+      expect(structured(result).corrections).toBeUndefined();
+      for (const surface of [structured(result).notice, markdownText(text(result))])
+        expect(surface).toContain('Could not check eCFR corrections');
+    }
+    expect(structured(await read()).corrections).toEqual([correction]);
   });
 });
 

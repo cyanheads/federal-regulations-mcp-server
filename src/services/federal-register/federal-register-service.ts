@@ -28,6 +28,7 @@ import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
 import { fetchWithTimeout, withExtra } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '@/config/server-config.js';
 import { decodeNumericReference } from '@/services/character-references.js';
+import { fieldErrors } from '@/services/field-errors.js';
 import { requestBudget } from '@/services/request-budget.js';
 import { type TextWindow, windowText } from '@/services/text-window.js';
 import { rethrowTransportFailure, runUpstream } from '@/services/upstream-failure.js';
@@ -44,6 +45,7 @@ import type {
   FrDocumentDetail,
   FrDocumentLink,
   FrDocumentTreatment,
+  FrFacet,
   FrFilters,
   FrPrintedPages,
   FrPublicInspectionDocument,
@@ -93,6 +95,50 @@ const pendingRulesEnvelope = z.object({
     )
     .optional(),
 });
+
+/**
+ * The Register accepts alternate sequence padding (2024-7773 → 2024-07773).
+ * Keep every component. A lookup of 94-31556-02 can silently return 94-31556,
+ * a different document from 94-31556-2.
+ */
+function sameDocumentNumber(requested: string, returned: unknown): boolean {
+  const key = (id: string) => normalizeFrDocumentNumber(id).replace(/-0+(?=\d)/g, '-');
+  return typeof returned === 'string' && key(returned) === key(requested);
+}
+
+const inspectionRecord = z.object({
+  document_number: z.string().min(1),
+  title: z.string().nullable().default(null),
+  type: z.string().nullable().default(null),
+  editorial_note: z.string().nullable().default(null),
+  filed_at: z.iso.datetime({ offset: true }).nullable().default(null),
+  publication_date: z.iso.date().nullable().default(null),
+  docket_numbers: z.array(z.string()).nullable().default(null),
+  agencies: z
+    .array(
+      z.object({
+        name: z.string().nullable().default(null),
+        raw_name: z.string().nullable().default(null),
+        slug: z.string().nullable().default(null),
+      }),
+    )
+    .nullable()
+    .default(null),
+  html_url: z.httpUrl().nullable().default(null),
+  pdf_url: z.httpUrl().nullable().default(null),
+  num_pages: z.int().nonnegative().nullable().default(null),
+  raw_text_url: z.httpUrl().nullable().default(null),
+});
+
+const facetBuckets = z.record(
+  z.string().trim().min(1),
+  z.object({ name: z.string().min(1), count: z.int().nonnegative() }),
+);
+const periodBuckets = z.record(z.iso.date(), facetBuckets.valueType);
+
+function isPeriodFacet(facet: FrFacet) {
+  return facet === 'monthly' || facet === 'quarterly' || facet === 'yearly';
+}
 
 /** Fields requested from the list/search endpoint. */
 const SEARCH_FIELDS = [
@@ -263,18 +309,7 @@ export class FederalRegisterService {
     if (params.publishedBefore) {
       search.set('conditions[publication_date][lte]', params.publishedBefore);
     }
-    search.set('per_page', String(params.perPage));
-    search.set('page', String(params.page));
-    search.set('order', params.order);
-    for (const field of SEARCH_FIELDS) search.append('fields[]', field);
-
-    const url = `${this.baseUrl}/documents.json?${search.toString()}`;
-    const raw = await this.fetchJson<RawFrSearchResponse>(
-      url,
-      ctx,
-      'FederalRegisterService.search',
-      [400],
-    ).catch((err: unknown) => {
+    const onError = (err: unknown): never => {
       throw (
         filterRejection(
           err,
@@ -286,15 +321,56 @@ export class FederalRegisterService {
             ),
           },
           this.agencyResolver !== undefined,
+          resolution?.suggestions,
         ) ?? err
       );
-    });
+    };
+    const rewrites = resolution?.rewrites.length ? { agencyRewrites: resolution.rewrites } : {};
+    if (params.facet) {
+      const buckets = async (facet: FrFacet) => {
+        const period = isPeriodFacet(facet);
+        const data = await this.fetchJson<unknown>(
+          `${this.baseUrl}/documents/facets/${facet}?${search}`,
+          ctx,
+          'FederalRegisterService.facets',
+          [400],
+        ).catch(onError);
+        const parsed = (period ? periodBuckets : facetBuckets).safeParse(data);
+        if (!parsed.success || (period && !Object.keys(parsed.data).length))
+          throw serviceUnavailable('Invalid Federal Register facet response.', {
+            reason: 'upstream_unavailable',
+          });
+        return Object.entries(parsed.data)
+          .map(([key, value]) => ({ key, ...value }))
+          .filter((row) => !period || row.count > 0)
+          .sort((a, b) => (period ? 0 : b.count - a.count) || a.key.localeCompare(b.key));
+      };
+      // Only period buckets count every matching document exactly once.
+      const [facets, years] = await Promise.all([
+        buckets(params.facet),
+        isPeriodFacet(params.facet) ? undefined : buckets('yearly'),
+      ]);
+      const totalCount = (years ?? facets).reduce((sum, row) => sum + row.count, 0);
+      return { results: [], facets, totalCount, ...rewrites };
+    }
+    search.set('per_page', String(params.perPage));
+    search.set('page', String(params.page));
+    search.set('order', params.order);
+    for (const field of SEARCH_FIELDS) search.append('fields[]', field);
+
+    const url = `${this.baseUrl}/documents.json?${search.toString()}`;
+    const raw = await this.fetchJson<RawFrSearchResponse>(
+      url,
+      ctx,
+      'FederalRegisterService.search',
+      [400],
+    ).catch(onError);
 
     const today = easternToday();
     return {
       totalCount: raw.count ?? 0,
       results: (raw.results ?? []).map((doc) => normalizeSearchResult(doc, today)),
-      ...(resolution?.rewrites.length && { agencyRewrites: resolution.rewrites }),
+      ...rewrites,
     };
   }
 
@@ -330,6 +406,7 @@ export class FederalRegisterService {
             publication_date: ['citation_date'],
           },
           this.agencyResolver !== undefined,
+          resolution?.suggestions,
         ) ?? err
       );
     });
@@ -374,18 +451,48 @@ export class FederalRegisterService {
     for (const field of detailFields) search.append('fields[]', field);
 
     const url = `${this.baseUrl}/documents/${encodeURIComponent(documentNumber)}.json?${search.toString()}`;
-    let raw: RawFrDocument;
+    let detail: FrDocumentDetail;
     try {
-      raw = await this.fetchJson<RawFrDocument>(
+      const raw = await this.fetchJson<RawFrDocument>(
         url,
         ctx,
         'FederalRegisterService.getDocument',
         [404],
       );
+      if (!sameDocumentNumber(documentNumber, raw?.document_number))
+        throw serviceUnavailable('Federal Register did not return the requested document number.', {
+          reason: 'upstream_unavailable',
+        });
+      detail = normalizeDocumentDetail(raw, easternToday());
     } catch (err) {
-      // The FR API 404s for a nonexistent document number. Translate it into an
-      // actionable not_found so the tool's contract recovery surfaces, rather
-      // than a raw "Fetch failed 404".
+      if (!(err instanceof McpError && err.code === JsonRpcErrorCode.NotFound)) throw err;
+      ctx.signal.throwIfAborted();
+      detail = await this.inspectionDetail(documentNumber, ctx);
+    }
+
+    if (fullText && detail.rawTextUrl) {
+      const body = await this.fetchText(
+        detail.rawTextUrl,
+        ctx,
+        'FederalRegisterService.getFullText',
+      );
+      const cleaned = body.replaceAll('\0', '');
+      Object.assign(
+        detail,
+        fullTextWindow(detail.prePublication ? cleaned : unwrapRawText(cleaned), fullText),
+      );
+    }
+    return detail;
+  }
+
+  private async inspectionDetail(documentNumber: string, ctx: Context): Promise<FrDocumentDetail> {
+    const data = await this.fetchJson<unknown>(
+      `${this.baseUrl}/public-inspection-documents/${encodeURIComponent(documentNumber)}.json`,
+      ctx,
+      'FederalRegisterService.inspectionDetail',
+      [404],
+    ).catch((err: unknown) => {
+      ctx.signal.throwIfAborted();
       if (err instanceof McpError && err.code === JsonRpcErrorCode.NotFound) {
         throw notFound(
           `No Federal Register document found with number ${documentNumber}.`,
@@ -393,19 +500,41 @@ export class FederalRegisterService {
           { cause: err },
         );
       }
+      if (err instanceof McpError && typeof err.data?.status === 'number')
+        throw serviceUnavailable(
+          'Could not retrieve the public-inspection filing.',
+          { reason: 'upstream_unavailable' },
+          { cause: err },
+        );
       throw err;
-    }
-    const detail = normalizeDocumentDetail(raw, easternToday());
-
-    if (fullText && raw.raw_text_url) {
-      const body = await this.fetchText(
-        raw.raw_text_url,
-        ctx,
-        'FederalRegisterService.getFullText',
-      );
-      Object.assign(detail, fullTextWindow(unwrapRawText(body), fullText));
-    }
-    return detail;
+    });
+    const parsed = inspectionRecord.safeParse(data);
+    if (!parsed.success || !sameDocumentNumber(documentNumber, parsed.data.document_number))
+      throw serviceUnavailable('Invalid Federal Register public-inspection record.', {
+        reason: 'upstream_unavailable',
+      });
+    const row = normalizePublicInspectionDocument(parsed.data);
+    const detail = normalizeDocumentDetail(
+      {
+        document_number: row.documentNumber,
+        title: row.title,
+        type: row.type,
+        publication_date: row.publicationDate ?? '',
+        docket_ids: row.docketNumbers,
+        html_url: row.htmlUrl,
+        raw_text_url: parsed.data.raw_text_url ?? null,
+      },
+      easternToday(),
+    );
+    return {
+      ...detail,
+      prePublication: true,
+      agencies: row.agencies,
+      editorialNote: row.editorialNote,
+      filedAt: row.filedAt,
+      pdfUrl: row.pdfUrl,
+      numPages: row.numPages,
+    };
   }
 
   /**
@@ -457,6 +586,7 @@ export class FederalRegisterService {
             // comment_date is the caller's closing_before.
             { agencies: ['agencies'], comment_date: ['closing_before'], term: ['query'] },
             this.agencyResolver !== undefined,
+            resolution?.suggestions,
           ) ?? err
         );
       });
@@ -692,7 +822,16 @@ export class FederalRegisterService {
             'Federal Register returned an HTML error page instead of JSON — likely momentarily unavailable.',
           );
         }
-        return JSON.parse(text) as T;
+        try {
+          return JSON.parse(text) as T;
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+          throw serviceUnavailable(
+            'Federal Register returned malformed JSON.',
+            { reason: 'upstream_unavailable' },
+            { cause: error },
+          );
+        }
       },
     );
   }
@@ -820,17 +959,19 @@ function filterParameterNames(params: FrFilters): Record<string, string[]> {
 const DATE_RECOVERY = 'Dates must be real calendar days in YYYY-MM-DD form.';
 
 /** What to do about a rejected Federal Register field, keyed by the FR's own name. */
-const FIELD_RECOVERY: Record<string, string> = {
-  agencies:
-    'Each `agencies` value must be a Federal Register agency slug — lowercase kebab-case such as "environmental-protection-agency", not a name or acronym. Read one off agencies[].slug in any regulations_search_rules or regulations_list_open_comments result (search by query without the agencies filter to find it). One unrecognized slug fails the whole request.',
-  publication_date: DATE_RECOVERY,
-  comment_date: DATE_RECOVERY,
-  signing_date: DATE_RECOVERY,
-  effective_date: DATE_RECOVERY,
-  cfr: '`cfr_part` takes a whole part number or a range of them ("141", "140-143"). A part with a letter in it ("1203a") cannot be filtered on — drop cfr_part to filter on cfr_title alone, or search by query.',
-  president:
-    '`president` takes a lowercase slug: william-j-clinton, george-w-bush, barack-obama, donald-trump, or joe-biden — the presidential.president.slug a result carries.',
-};
+const FIELD_RECOVERY = new Map(
+  Object.entries({
+    agencies:
+      'Each `agencies` value must be a Federal Register agency slug — lowercase kebab-case such as "environmental-protection-agency", not a name or acronym. Read one off agencies[].slug in any regulations_search_rules or regulations_list_open_comments result (search by query without the agencies filter to find it). One unrecognized slug fails the whole request.',
+    publication_date: DATE_RECOVERY,
+    comment_date: DATE_RECOVERY,
+    signing_date: DATE_RECOVERY,
+    effective_date: DATE_RECOVERY,
+    cfr: '`cfr_part` takes a whole part number or a range of them ("141", "140-143"). A part with a letter in it ("1203a") cannot be filtered on — drop cfr_part to filter on cfr_title alone, or search by query.',
+    president:
+      '`president` takes a lowercase slug: william-j-clinton, george-w-bush, barack-obama, donald-trump, or joe-biden — the presidential.president.slug a result carries.',
+  }),
+);
 
 /**
  * Read a Federal Register 400 into a declared `invalid_filter` failure.
@@ -849,24 +990,16 @@ function filterRejection(
   err: unknown,
   params: Record<string, string[]>,
   resolveAgencies: boolean,
+  suggestions?: () => string,
 ): McpError | null {
   if (!(err instanceof McpError) || err.data?.status !== 400) return null;
-  const body = err.data.body;
-  if (typeof body !== 'string') return null;
-  let parsed: { errors?: unknown };
-  try {
-    parsed = JSON.parse(body) as typeof parsed;
-  } catch {
-    return null;
-  }
-  const { errors } = parsed;
-  if (typeof errors !== 'object' || errors === null || Array.isArray(errors)) return null;
-  const entries = Object.entries(errors);
+  const entries = fieldErrors(err.data.body);
   if (entries.length === 0) return null;
 
+  const parameterNames = new Map(Object.entries(params));
   const rejected = entries.map(([field, value]) => {
-    const parameters = params[field] ?? [field];
-    const detail = (Array.isArray(value) ? value : [value]).map(String).join('; ');
+    const parameters = parameterNames.get(field) ?? [field];
+    const detail = Array.isArray(value) ? value.join('; ') : value;
     return {
       field,
       parameters,
@@ -878,12 +1011,12 @@ function filterRejection(
       rejected.map(({ field }) =>
         field === 'agencies' && resolveAgencies
           ? 'Use a Federal Register agency slug in lowercase kebab-case, such as "environmental-protection-agency" (read one off agencies[].slug in a result). Exact catalog names and unambiguous acronyms can also resolve when the agency catalog is available.'
-          : (FIELD_RECOVERY[field] ?? 'Correct or drop the named parameter and retry.'),
+          : (FIELD_RECOVERY.get(field) ?? 'Correct or drop the named parameter and retry.'),
       ),
     ),
   ];
   return validationError(
-    `The Federal Register rejected the request — ${rejected.map((r) => r.text).join('; ')}`,
+    `The Federal Register rejected the request — ${rejected.map((r) => r.text).join('; ')}${rejected.some((r) => r.field === 'agencies') ? (suggestions?.() ?? '') : ''}`,
     {
       reason: 'invalid_filter',
       parameters: rejected.flatMap((r) => r.parameters),
@@ -934,12 +1067,15 @@ function normalizeCfrReferences(raw: RawFrDocument['cfr_references']): CfrRefere
   return refs;
 }
 
+const checkTime = z.iso.datetime({ offset: true });
+
 /** The Regulations.gov IDs, comment count, and comment URL a document carries, null when absent. */
 function regulationsGovHandles(doc: RawFrDocument): RegulationsGovHandles {
   const rdg = doc.regulations_dot_gov_info ?? {};
   return {
     regulationsGovDocketId: rdg.docket_id ?? null,
     regulationsGovDocumentId: rdg.document_id ?? null,
+    commentCountCheckedAt: checkTime.safeParse(rdg.checked_regulationsdotgov_at).data ?? null,
     commentCount: typeof rdg.comments_count === 'number' ? rdg.comments_count : null,
     commentUrl: doc.comment_url ?? null,
   };
@@ -1048,8 +1184,13 @@ function normalizeDocumentDetail(doc: RawFrDocument, today: string): FrDocumentD
     title: doc.title ?? '(untitled)',
     type: doc.type ?? 'Unknown',
     abstract: doc.abstract == null ? null : renderGpoText(doc.abstract),
-    action: doc.action ?? null,
-    dates: doc.dates ?? null,
+    prePublication: false,
+    filedAt: null,
+    editorialNote: null,
+    pdfUrl: null,
+    numPages: null,
+    action: doc.action == null ? null : renderGpoText(doc.action),
+    dates: doc.dates == null ? null : renderGpoText(doc.dates),
     publicationDate: doc.publication_date ?? '',
     ...printedPages(doc),
     effectiveOn: doc.effective_on ?? null,
@@ -1096,6 +1237,7 @@ function normalizePublicInspectionDocument(
     type: nonBlank(doc.type) ?? 'Unknown',
     agencies: normalizeAgencies(doc.agencies),
     filingType: nonBlank(doc.filing_type),
+    editorialNote: nonBlank(doc.editorial_note),
     filedAt: nonBlank(doc.filed_at),
     publicationDate: nonBlank(doc.publication_date),
     docketNumbers: (doc.docket_numbers ?? []).filter(

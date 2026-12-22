@@ -31,6 +31,7 @@ vi.mock('@/services/ecfr/ecfr-service.js', () => ({
     getAppendixText,
     getSectionText,
     hierarchyPath,
+    titleCorrections: async () => [],
     latestIssueDate,
     upToDateAsOf,
     isLatestIssue,

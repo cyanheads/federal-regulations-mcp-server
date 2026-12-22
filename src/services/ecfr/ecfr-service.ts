@@ -1,6 +1,6 @@
 /**
  * @fileoverview EcfrService — keyless client for the eCFR API (ecfr.gov/api):
- * the versioner (titles, structure, ancestry, full-text XML) and the search API.
+ * the versioner (titles, structure, ancestry, full-text XML), corrections and search.
  * Backs `browse_cfr` and `get_cfr_section`, and supplies the title list + XML the
  * eCFR mirror ingester walks. Section XML is parsed by `./xml.ts`. `runUpstream`
  * wraps the full fetch + parse pipeline in a retry loop bounded by the request's
@@ -27,6 +27,7 @@ import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
 import { fetchWithTimeout, withExtra } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '@/config/server-config.js';
 import { decodeCharacterReferences } from '@/services/character-references.js';
+import { fieldErrors } from '@/services/field-errors.js';
 import { requestBudget } from '@/services/request-budget.js';
 import {
   rethrowTransportFailure,
@@ -34,6 +35,7 @@ import {
   type UpstreamSpec,
 } from '@/services/upstream-failure.js';
 import { appendixCite, sectionCite } from './cite.js';
+import { correctionsDocument, type TitleCorrections } from './corrections.js';
 import type {
   EcfrAppendixResult,
   EcfrAvailableDivisions,
@@ -68,7 +70,8 @@ const BASE_DELAY_MS = 400;
  * 0.23–0.42 s; 8 s clears that tail and the versioner's ~5 s slow band, and caps
  * what a hung lookup adds at 8 s rather than the request's whole budget.
  */
-const ANCESTRY_TIMEOUT_MS = 8_000;
+const READ_DETAIL_TIMEOUT_MS = 8_000;
+const CORRECTIONS_TTL_MS = 24 * 60 * 60_000;
 /** What a read says when its path holds only the levels the cite itself names. */
 const CITED_LEVELS_NOTICE =
   "hierarchyPath lists only the cited levels (title, part, section or appendix): eCFR's hierarchy lookup failed, so the chapter, subchapter, and subpart are missing. Retry the call for the full path.";
@@ -198,7 +201,7 @@ interface TitlesDocument {
 }
 
 /** A location a read names: a part, a section in it, or an appendix. */
-interface CfrLocation {
+export interface CfrLocation {
   appendix?: string | undefined;
   part?: string | undefined;
   section?: string | undefined;
@@ -209,6 +212,9 @@ export interface HierarchyPath {
   /** Set when `path` holds only the levels the cite names. */
   notice?: string;
   path: string;
+  subjectGroup?: string;
+  /** Raw identifiers for correction matching, independent of the displayed heading. */
+  subpart?: string;
 }
 
 /** Node types that carry a citable identifier into get_cfr_section. */
@@ -217,6 +223,10 @@ const CITABLE_TYPES = new Set(['part', 'section']);
 export class EcfrService {
   private readonly baseUrl: string;
   private titlesCache: { doc: TitlesDocument; expiresAt: number } | undefined;
+  private readonly correctionsCache = new Map<
+    number,
+    { records: TitleCorrections; expiresAt: number }
+  >();
   /** Parsed structure documents by `title/date`, oldest first; see {@link EcfrService.structureDocument}. */
   private readonly structureCache = new Map<
     string,
@@ -746,6 +756,37 @@ export class EcfrService {
     });
   }
 
+  /** A failed or invalid list leaves the read intact and the next call free to retry. */
+  async titleCorrections(title: number, ctx: Context): Promise<TitleCorrections | undefined> {
+    ctx.signal.throwIfAborted();
+    const cached = this.correctionsCache.get(title);
+    if (cached && Date.now() < cached.expiresAt) return cached.records;
+    let raw: unknown;
+    try {
+      raw = await this.fetchJson<unknown>(
+        `${this.baseUrl}/admin/v1/corrections/title/${title}.json`,
+        ctx,
+        'EcfrService.titleCorrections',
+        undefined,
+        { attemptMs: READ_DETAIL_TIMEOUT_MS, maxRetries: 0 },
+      );
+    } catch (error) {
+      if (ctx.signal.aborted || (error instanceof Error && error.name === 'AbortError'))
+        throw error;
+      if (
+        !(error instanceof McpError || error instanceof SyntaxError || error instanceof TypeError)
+      )
+        throw error;
+      return undefined;
+    }
+    ctx.signal.throwIfAborted();
+    const parsed = correctionsDocument.safeParse(raw);
+    if (!parsed.success) return undefined;
+    const records = parsed.data.ecfr_corrections;
+    this.correctionsCache.set(title, { records, expiresAt: Date.now() + CORRECTIONS_TTL_MS });
+    return records;
+  }
+
   /**
    * Resolve a cite's full hierarchy path via the ancestry endpoint. `target`
    * names the deepest level being read — a section, an appendix, or neither for
@@ -753,7 +794,7 @@ export class EcfrService {
    * runs down to the appendix itself rather than stopping at its part.
    *
    * Every caller already holds the text it read, so the path decorates a final
-   * answer: one attempt, under {@link ANCESTRY_TIMEOUT_MS} or what the request's
+   * answer: one attempt, under {@link READ_DETAIL_TIMEOUT_MS} or what the request's
    * budget has left if that is less. When it yields no path — any failure, a 404
    * included, since the read just proved the location exists — the path falls
    * back to the levels the cite names, with a notice that the rest are missing.
@@ -780,14 +821,22 @@ export class EcfrService {
         ctx,
         'EcfrService.hierarchyPath',
         [404],
-        { attemptMs: ANCESTRY_TIMEOUT_MS, maxRetries: 0 },
+        { attemptMs: READ_DETAIL_TIMEOUT_MS, maxRetries: 0 },
       );
       ancestors = raw.ancestors ?? [];
     } catch (err) {
       if (ctx.signal.aborted) throw err;
     }
     const labels = ancestors.map(labelForAncestor).filter((s): s is string => s !== null);
-    if (labels.length > 0) return { path: labels.join(' › ') };
+    if (labels.length > 0) {
+      const subpart = ancestors.find((node) => node.type === 'subpart')?.identifier;
+      const subjectGroup = ancestors.find((node) => node.type === 'subject_group')?.identifier;
+      return {
+        path: labels.join(' › '),
+        ...(subpart && { subpart }),
+        ...(subjectGroup && { subjectGroup }),
+      };
+    }
     return { path: citedLevels(title, target), notice: CITED_LEVELS_NOTICE };
   }
 
@@ -1013,15 +1062,7 @@ export class EcfrService {
  */
 function searchRejection(err: McpError): { detail: string; fields: string[] } | null {
   if (err.code !== JsonRpcErrorCode.InvalidParams) return null;
-  const body = err.data?.body;
-  if (typeof body !== 'string') return null;
-  let parsed: { errors?: Record<string, string[] | string> };
-  try {
-    parsed = JSON.parse(body) as typeof parsed;
-  } catch {
-    return null;
-  }
-  const entries = Object.entries(parsed.errors ?? {});
+  const entries = fieldErrors(err.data?.body);
   if (entries.length === 0) return null;
   const messages = entries.flatMap(([field, value]) =>
     (Array.isArray(value) ? value : [value]).map((m) => `${field}: ${m}`),

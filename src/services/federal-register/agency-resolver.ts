@@ -30,23 +30,59 @@ export interface AgencyRewrite {
 interface Catalog {
   byAcronym: Map<string, Agency[]>;
   byName: Map<string, Agency>;
+  byNormalized: Map<string, Agency | null>;
   bySlug: Map<string, Agency>;
 }
 
+function normalizedName(name: string): string {
+  const words = name.toLowerCase().trim().replaceAll('&', ' and ').split(/\s+/);
+  let start = 0;
+  while (start < words.length) {
+    const word = words[start];
+    if (word === 'the' || word === 'us' || word === 'u.s.') start++;
+    else if (word === 'united' && words[start + 1] === 'states') start += 2;
+    else break;
+  }
+  if (words[start] === 'department' && words[start + 1] === 'of') {
+    start += words[start + 2] === 'the' ? 3 : 2;
+    words.push('department');
+  }
+  return words.slice(start).join(' ');
+}
+
+function suggest(values: string[], catalog: Catalog): string {
+  const words = new Set(
+    values
+      .flatMap((v) => normalizedName(v).split(/[\s-]+/))
+      .filter((w) => w && !['department', 'of', 'the', 'and'].includes(w)),
+  );
+  const names = [...catalog.bySlug.values()]
+    .filter((a) =>
+      normalizedName(a.name)
+        .split(/[\s-]+/)
+        .some((w) => words.has(w)),
+    )
+    .map((a) => a.name);
+  return names.length ? ` Related agencies: ${names.join(', ')}.` : '';
+}
+
 function indexCatalog(agencies: Agency[]): Catalog {
+  const byNormalized = new Map<string, Agency | null>();
   const bySlug = new Map<string, Agency>();
   const byName = new Map<string, Agency>();
   const byAcronym = new Map<string, Agency[]>();
   for (const agency of agencies) {
     bySlug.set(agency.slug.toLowerCase(), agency);
     byName.set(agency.name.toLowerCase(), agency);
+    const normalized = normalizedName(agency.name);
+    if (normalized) byNormalized.set(normalized, byNormalized.has(normalized) ? null : agency);
     if (!agency.short_name) continue;
     const key = agency.short_name.toLowerCase();
     const matches = byAcronym.get(key);
     if (matches) matches.push(agency);
     else byAcronym.set(key, [agency]);
   }
-  return { bySlug, byName, byAcronym };
+  return { bySlug, byName, byAcronym, byNormalized };
 }
 
 /** Only public inspection filters locally, without an upstream validator for unknown values. */
@@ -71,8 +107,9 @@ function resolveValues(values: string[], catalog: Catalog, target: 'documents' |
         continue;
       }
     }
+    agency ??= catalog.byNormalized.get(normalizedName(value)) ?? undefined;
     if (!agency && target === 'inspection') {
-      errors.push(`Unknown Federal Register agency "${value}".`);
+      errors.push(`Unknown Federal Register agency "${value}".${suggest([value], catalog)}`);
       continue;
     }
     const slug = agency?.slug ?? value;
@@ -151,13 +188,22 @@ export class AgencyResolver {
   ): Promise<{
     agencies: string[] | undefined;
     rewrites: AgencyRewrite[];
+    suggestions?: () => string;
   }> {
     if (!values?.length) return { agencies: values, rewrites: [] };
     const catalog = await this.load(ctx);
     ctx.signal.throwIfAborted();
     if (!catalog) return { agencies: values, rewrites: [] };
 
-    return resolveValues(values, catalog, 'documents');
+    const resolved = resolveValues(values, catalog, 'documents');
+    return {
+      ...resolved,
+      suggestions: () =>
+        suggest(
+          resolved.agencies.filter((v) => !catalog.bySlug.has(v)),
+          catalog,
+        ),
+    };
   }
 
   /** Resolve and expand against one snapshot. Missing hierarchy data requires direct matching. */

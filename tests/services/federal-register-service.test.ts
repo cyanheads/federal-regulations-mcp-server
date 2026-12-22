@@ -102,6 +102,7 @@ describe('FederalRegisterService', () => {
     ];
     fetchMock.mockResolvedValueOnce(
       jsonResponse({
+        document_number: '2026-23530',
         corrections: links.map(({ url }) => url),
         correction_of: `${base}E9-25990`,
       }),
@@ -113,7 +114,7 @@ describe('FederalRegisterService', () => {
       correctionOf: { documentNumber: 'E9-25990', url: `${base}E9-25990` },
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    fetchMock.mockResolvedValueOnce(jsonResponse({}));
+    fetchMock.mockResolvedValueOnce(jsonResponse({ document_number: '98-1572' }));
     expect(await service.getDocument('98-1572', undefined, createMockContext())).toMatchObject({
       dispositionNotes: null,
       corrections: null,
@@ -538,6 +539,7 @@ describe('FederalRegisterService', () => {
       const ctx = createMockContext();
       await service.search({ order: 'newest', perPage: 20, page: 1 }, ctx);
       await service.searchCitation({ publicationDate: '2024-06-11', frPage: 1 }, ctx);
+      fetchMock.mockResolvedValueOnce(jsonResponse({ document_number: '2025-02345' }));
       await service.getDocument('2025-02345', undefined, ctx);
       const added = [
         'significant',
@@ -1222,6 +1224,7 @@ describe('FederalRegisterService', () => {
         type: 'Notice',
         agencies: [{ name: 'Industry and Security Bureau', slug: 'industry-and-security-bureau' }],
         filingType: 'special',
+        editorialNote: null,
         filedAt: '2026-12-02T17:10:00.000-05:00',
         publicationDate: '2026-12-07',
         docketNumbers: ['BIS-2026-0001'],
@@ -1235,6 +1238,7 @@ describe('FederalRegisterService', () => {
         type: 'Unknown',
         agencies: [],
         filingType: null,
+        editorialNote: null,
         filedAt: null,
         publicationDate: null,
         docketNumbers: [],

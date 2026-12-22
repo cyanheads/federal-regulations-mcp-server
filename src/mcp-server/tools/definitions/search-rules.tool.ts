@@ -16,12 +16,14 @@ import { normalizePart } from '@/services/ecfr/cite.js';
 import { getFederalRegisterService } from '@/services/federal-register/federal-register-service.js';
 import {
   type AgencyResolution,
+  FR_FACETS,
   FR_MAX_ITEMS,
   type FrCitationResponse,
   type FrSearchParams,
   type FrSearchResult,
   PRESIDENTIAL_DOCUMENT_TYPES,
 } from '@/services/federal-register/types.js';
+import { normalizeInputs } from '@/services/printed-inputs.js';
 import { agencyNotice } from './agency-notice.js';
 import { isoDate } from './date-input.js';
 import { documentTreatmentFields, formatDocumentTreatment } from './document-treatment.js';
@@ -146,6 +148,12 @@ export const searchRulesTool = tool('regulations_search_rules', {
     'Search the Federal Register — the daily journal of US proposed rules, final rules, notices, and presidential documents (1994–present) — filtering by full-text query, document type, agency slug, publication date range, affected CFR title and part, printed docket number, RIN, EO 12866 significance, effective date range, and for presidential documents the executive order number, subtype, president, and signing date range, all combined. A page cite from a CFR source note ("89 FR 49102", with its date) resolves to the documents printed on that page. The primary discovery entry point: results carry the document number (open with regulations_get_document), its citation and page range, each issuing agency with its filterable slug, printed docket numbers, Regulations.gov docket and document IDs, comment count and comment URL, whether the comment period is open, RINs, significance, presidential-document identifiers, disposition notes, correction links, and affected CFR parts that chain into the comment and codified-text tools. A query ranks by relevance unless order says otherwise; filter-only browsing lists newest first. The Federal Register stops counting at 10,000 and requires page × applied per_page ≤ 10,000. Narrow larger searches with published_after/published_before.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
+    facet: z
+      .enum(FR_FACETS)
+      .optional()
+      .describe(
+        'Return counts only. Agency and topic buckets can overlap or omit matches. Type omits uncategorized documents. Period totals cover all matches. Ignores page, per_page and order. Incompatible with citation.',
+      ),
     query: z
       .string()
       .optional()
@@ -162,7 +170,7 @@ export const searchRulesTool = tool('regulations_search_rules', {
       .array(z.string())
       .optional()
       .describe(
-        'Federal Register agency slugs such as "environmental-protection-agency". By default, exact catalog names and acronyms such as "EPA" also resolve case-insensitively. A shared acronym resolves only when it has a sole top-level match. If a value fails, use agencies[].slug from a result. One unrecognized value fails the whole request.',
+        'Federal Register agency slugs such as "environmental-protection-agency". By default, catalog names, unique variants such as "Department of Energy" (including optional country prefixes and "&" for "and"), and acronyms such as "EPA" also resolve case-insensitively. A shared acronym resolves only when it has a sole top-level match. If a value fails, use agencies[].slug from a result. One unrecognized value fails the whole request.',
       ),
     published_after: z
       .union([z.literal(''), isoDate()])
@@ -193,13 +201,13 @@ export const searchRulesTool = tool('regulations_search_rules', {
       .string()
       .optional()
       .describe(
-        'Only documents carrying this docket number as the Federal Register prints it — a docketIds entry from a result here or from regulations_get_document, with or without a wrapper such as "Docket No.". Lists a docket\'s Federal Register documents with no REGULATIONS_GOV_API_KEY. A Regulations.gov docket ID matches only where the Federal Register prints it. Pass the complete number: a fragment ("FAA-2026") matches every docket that contains it.',
+        'Only documents carrying this docket number as the Federal Register prints it — a docketIds entry from a result here or from regulations_get_document, with or without a wrapper such as "Docket No.". A leading docket label is removed only for a single ID with a letter and hyphen. Lists a docket\'s Federal Register documents with no REGULATIONS_GOV_API_KEY. A Regulations.gov docket ID matches only where the Federal Register prints it. Pass the complete number: a fragment ("FAA-2026") matches every docket that contains it.',
       ),
     rin: z
       .string()
       .optional()
       .describe(
-        'Only documents carrying this Regulation Identifier Number — a regulationIdNumbers entry such as "2040-AG18", which follows one rulemaking from proposal to final rule. Pass the complete RIN: a fragment ("2040") matches every RIN that contains it.',
+        'Only documents carrying this Regulation Identifier Number — a regulationIdNumbers entry such as "2040-AG18", which follows one rulemaking from proposal to final rule. A leading "RIN" label is removed from a complete number. Pass the complete RIN: a fragment ("2040") matches every RIN that contains it.',
       ),
     executive_order_number: z
       .number()
@@ -275,6 +283,18 @@ export const searchRulesTool = tool('regulations_search_rules', {
       ),
   }),
   output: z.object({
+    facets: z
+      .array(
+        z
+          .object({
+            key: z.string().describe('Facet identifier, agency slug or period start date.'),
+            name: z.string().describe('Federal Register bucket label.'),
+            count: z.number().describe('Matching documents in this bucket.'),
+          })
+          .describe('One Federal Register facet bucket.'),
+      )
+      .optional()
+      .describe('Buckets for the requested facet. Zero-count periods are omitted.'),
     results: z
       .array(
         z
@@ -341,11 +361,17 @@ export const searchRulesTool = tool('regulations_search_rules', {
               .describe(
                 'Regulations.gov document ID — pass as document_object_id to regulations_find_comments for the comments filed on this document. Null when absent.',
               ),
+            commentCountCheckedAt: z
+              .string()
+              .nullable()
+              .describe(
+                'ISO 8601 time the Federal Register checked Regulations.gov, or null when unknown.',
+              ),
             commentCount: z
               .number()
               .nullable()
               .describe(
-                'Comments Regulations.gov received on this document, as the Federal Register reports it; null when the count is unavailable. Can exceed the comment records regulations_find_comments lists.',
+                'Comments Regulations.gov received on this document as of commentCountCheckedAt, as the Federal Register reports it; null when the count is unavailable. Can exceed the comment records regulations_find_comments lists.',
               ),
             commentUrl: z
               .string()
@@ -397,12 +423,12 @@ export const searchRulesTool = tool('regulations_search_rules', {
     totalCount: z
       .number()
       .describe(
-        'Matches before pagination. The Federal Register stops counting at 10,000, so 10,000 means at least that many.',
+        'Matches before pagination. Facet totals include all periods. For ordinary searches the Federal Register stops counting at 10,000, so 10,000 means at least that many.',
       ),
     totalPages: z
       .number()
       .describe(
-        'Reachable pages at this per_page, at most floor(10,000 / applied per_page) outside local citation lookups. Zero when nothing matched.',
+        'Reachable pages at this per_page, at most floor(10,000 / applied per_page) outside local citation lookups. Zero for facets or when nothing matched.',
       ),
     nextPage: z
       .number()
@@ -434,6 +460,13 @@ export const searchRulesTool = tool('regulations_search_rules', {
     nextPage: { label: 'Next page' },
   },
   errors: [
+    {
+      reason: 'facet_with_citation',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'A facet was combined with a printed citation.',
+      recovery:
+        'Drop facet to look up the cited page or drop citation and citation_date to count matches.',
+    },
     {
       reason: 'page_out_of_window',
       code: JsonRpcErrorCode.ValidationError,
@@ -494,12 +527,15 @@ export const searchRulesTool = tool('regulations_search_rules', {
     },
   ],
 
-  async handler(input, ctx) {
+  async handler(raw, ctx) {
+    const { input, labelNotice } = normalizeInputs(raw, ctx);
     const publishedAfter = input.published_after || undefined;
     const publishedBefore = input.published_before || undefined;
     // The schema pattern guarantees a non-empty citation parses.
     const citation = input.citation ? parseFrCitation(input.citation) : null;
     const citationDate = input.citation_date || undefined;
+    if (input.facet && citation)
+      throw ctx.fail('facet_with_citation', 'Facets cannot count a locally matched citation page.');
     if (citation || citationDate) {
       if (!citation || !citationDate || publishedAfter || publishedBefore) {
         throw ctx.fail(
@@ -574,7 +610,7 @@ export const searchRulesTool = tool('regulations_search_rules', {
     const size = clampSize(input.per_page, PER_PAGE, 'regulations_search_rules', ctx);
     const perPage = size.value;
     const ceiling = federalRegisterPageCeiling(perPage);
-    if (!citation && input.page > ceiling) {
+    if (!input.facet && !citation && input.page > ceiling) {
       throw ctx.fail(
         'page_out_of_window',
         `Page ${input.page} exceeds the Federal Register window. At applied per_page ${perPage}, the last page is ${ceiling}.`,
@@ -601,6 +637,7 @@ export const searchRulesTool = tool('regulations_search_rules', {
       const found = await service.search(
         {
           ...filters,
+          facet: input.facet,
           publishedAfter,
           publishedBefore,
           order: input.order ?? (query ? 'relevance' : 'newest'),
@@ -613,6 +650,19 @@ export const searchRulesTool = tool('regulations_search_rules', {
       agencyRewrites = found.agencyRewrites;
       results = found.results;
       noMatch = emptyNotice({ ...filters, publishedAfter, publishedBefore });
+      if (found.facets) {
+        ctx.enrich.total(total);
+        ctx.enrich({ totalPages: 0 });
+        ctx.enrich.notice(
+          joinNotices(
+            'Facet counts ignore page, per_page and order.',
+            total === 0 ? noMatch : undefined,
+            labelNotice,
+            agencyNotice(agencyRewrites, 'regulations_search_rules', ctx),
+          ),
+        );
+        return { results, facets: found.facets };
+      }
     }
 
     const span = pageSpan({
@@ -627,7 +677,10 @@ export const searchRulesTool = tool('regulations_search_rules', {
       ...(span.nextPage !== undefined && { nextPage: span.nextPage }),
     });
 
-    const rewriteNotice = agencyNotice(agencyRewrites, 'regulations_search_rules', ctx);
+    const rewriteNotice = joinNotices(
+      labelNotice,
+      agencyNotice(agencyRewrites, 'regulations_search_rules', ctx),
+    );
     if (total === 0) {
       ctx.enrich.notice(joinNotices(size.notice, noMatch, rewriteNotice));
     } else if (span.pastEnd) {
@@ -658,10 +711,20 @@ export const searchRulesTool = tool('regulations_search_rules', {
   },
 
   format: (result) => {
-    const lines = [
+    const lines: string[] = [];
+    if (result.facets) {
+      lines.push('| Key | Name | Count |', '|---|---|---|');
+      for (const row of result.facets)
+        lines.push(
+          `| ${escapePipes(row.key)} | ${escapePipes(row.name)} | ${formatCount(row.count)} |`,
+        );
+      if (!result.results.length) return [{ type: 'text', text: lines.join('\n') }];
+      lines.push('');
+    }
+    lines.push(
       '| FR Number | Type | Title | Agency | Published | Comments Close |',
       '|---|---|---|---|---|---|',
-    ];
+    );
     for (const r of result.results) {
       const cite = r.cfrReferences.map((c) => `${c.title} CFR ${c.part}`).join(', ');
       lines.push(
@@ -678,6 +741,7 @@ export const searchRulesTool = tool('regulations_search_rules', {
         tail.push(`Regulations.gov document: ${r.regulationsGovDocumentId}`);
       }
       if (r.commentCount !== null) tail.push(`comments: ${r.commentCount}`);
+      if (r.commentCountCheckedAt) tail.push(`count checked: ${r.commentCountCheckedAt}`);
       if (cite) tail.push(`CFR: ${cite}`);
       if (r.regulationIdNumbers.length) tail.push(`RIN: ${r.regulationIdNumbers.join(', ')}`);
       if (r.presidential) tail.push(`presidential: ${formatPresidential(r.presidential)}`);

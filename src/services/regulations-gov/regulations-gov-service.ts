@@ -97,6 +97,7 @@ export interface DocketParams {
   page: number;
   perPage: number;
   searchTerm?: string | undefined;
+  subtype?: string | undefined;
 }
 
 /**
@@ -170,6 +171,7 @@ export class RegulationsGovService {
     // A sort overrides relevance: under -postedDate the best match can fall off page 1.
     if (params.searchTerm) docSearch.set('filter[searchTerm]', params.searchTerm);
     else docSearch.set('sort', '-postedDate');
+    if (params.subtype) docSearch.set('filter[subtype]', params.subtype);
     for (const type of params.documentTypes ?? []) {
       docSearch.append('filter[documentType]', type);
     }
@@ -183,6 +185,7 @@ export class RegulationsGovService {
     const documents: RegDocument[] = (docsRaw.data ?? [])
       .map((d) => normalizeDocument(d))
       .filter((d): d is RegDocument => d !== null);
+    const buckets = docsRaw.meta?.aggregations?.subtype;
 
     return {
       docketId: params.docketId,
@@ -194,6 +197,9 @@ export class RegulationsGovService {
       modifyDate: attrs.modifyDate ?? null,
       objectId: attrs.objectId ?? null,
       documentCount: docsRaw.meta?.totalElements ?? documents.length,
+      ...(buckets && {
+        subtypeCounts: buckets.map(({ label, docCount }) => ({ subtype: label, count: docCount })),
+      }),
       documents,
     };
   }
@@ -538,6 +544,11 @@ async function readInvalidIdTitle(response: Response): Promise<string | null> {
   return null;
 }
 
+function matchPassage(html: string | null | undefined) {
+  const text = html && stripHtml(html).replace(/\s+/g, ' ');
+  return text ? { highlightedContent: text } : {};
+}
+
 function normalizeDocketSummary(
   d: JsonApiResource<RawDocketSummaryAttributes>,
 ): DocketSummary | null {
@@ -550,6 +561,7 @@ function normalizeDocketSummary(
     docketType: a?.docketType ?? null,
     agencyId: a?.agencyId ?? null,
     lastModifiedDate: a?.lastModifiedDate ?? null,
+    ...matchPassage(a?.highlightedContent),
   };
 }
 
@@ -563,8 +575,7 @@ function normalizeDocument(d: JsonApiResource<RawDocumentAttributes>): RegDocume
     documentType: a.documentType ?? 'Unknown',
     postedDate: a.postedDate ?? '',
     frDocNum: a.frDocNum ?? null,
-    commentEndDate: a.commentEndDate ?? null,
-    commentPeriodOpen: a.openForComment ?? null,
+    ...documentClassification(a),
     withdrawn: a.withdrawn ?? false,
   };
 }
@@ -579,10 +590,6 @@ function toResolvedDocument(d: JsonApiResource<RawDocumentAttributes>): Resolved
 function normalizeCommentSummary(c: JsonApiResource<RawCommentAttributes>): CommentSummary | null {
   const a = c.attributes;
   if (!c.id) return null;
-  // Upstream sends '' when the query carried no searchTerm; there is no match to show.
-  const highlighted = a?.highlightedContent
-    ? stripHtml(a.highlightedContent).replace(/\s+/g, ' ')
-    : '';
   return {
     commentId: c.id,
     title: a?.title ?? '(untitled comment)',
@@ -591,7 +598,7 @@ function normalizeCommentSummary(c: JsonApiResource<RawCommentAttributes>): Comm
     agencyId: a?.agencyId ?? null,
     objectId: a?.objectId ?? '',
     withdrawn: a?.withdrawn ?? false,
-    ...(highlighted && { highlightedContent: highlighted }),
+    ...matchPassage(a?.highlightedContent),
   };
 }
 
@@ -631,6 +638,14 @@ function collectFormats(fileFormats: RawFileFormat[] | null | undefined): FileFo
     }));
 }
 
+function documentClassification(a: RawDocumentAttributes) {
+  return {
+    subtype: a.subtype ?? null,
+    commentEndDate: a.commentEndDate ?? null,
+    commentPeriodOpen: a.openForComment ?? null,
+  };
+}
+
 function normalizeDocumentDetail(
   documentId: string,
   raw: JsonApiSingle<RawDocumentAttributes>,
@@ -641,6 +656,8 @@ function normalizeDocumentDetail(
     docketId: a.docketId ?? null,
     title: a.title ?? null,
     documentType: a.documentType ?? null,
+    ...documentClassification(a),
+    reasonWithdrawn: a.reasonWithdrawn ?? null,
     postedDate: a.postedDate ?? null,
     frDocNum: a.frDocNum ?? null,
     objectId: a.objectId ?? null,
@@ -749,6 +766,10 @@ function normalizeCommentDetail(
     duplicateComments: typeof a.duplicateComments === 'number' ? a.duplicateComments : null,
     submitterName: submitterName.length > 0 ? submitterName : null,
     organization: a.organization ?? null,
+    abstract: a.docAbstract ?? null,
+    govAgency: a.govAgency ?? null,
+    govAgencyType: a.govAgencyType ?? null,
+    reasonWithdrawn: a.reasonWithdrawn ?? null,
     subtype: a.subtype ?? null,
     category: a.category ?? null,
     bodyText,

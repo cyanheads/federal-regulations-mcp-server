@@ -68,6 +68,10 @@ const listResult: CommentListResult = {
 };
 
 const attachmentOnlyDetail: CommentDetailResult = {
+  abstract: null,
+  govAgency: null,
+  govAgencyType: null,
+  reasonWithdrawn: null,
   commentId: 'EPA-HQ-OAR-2025-0194-31102',
   title: 'Comment from Org',
   docketId: 'EPA-HQ-OAR-2025-0194',
@@ -683,6 +687,47 @@ describe('findCommentsTool', () => {
   });
 
   describe('detail dates and campaign count', () => {
+    it('renders the agency abstract independently of the reported count', async () => {
+      getComment.mockResolvedValue({
+        ...attachmentOnlyDetail,
+        duplicateComments: 1,
+        subtype: 'Mass Mail Campaign',
+        abstract: '51,437 similar comments',
+      });
+      const result = await runToolContract(findCommentsTool, {
+        comment_id: 'EPA-HQ-OW-2022-0114-3064',
+      });
+      expect(result.structuredContent).toMatchObject({
+        abstract: '51,437 similar comments',
+        duplicateComments: 1,
+      });
+      expect(contentText(result)).toContain('51,437 similar comments');
+      expect(contentText(result)).toContain('duplicateComments: 1');
+      expect(findCommentsTool.output.shape.duplicateComments.description).toMatch(
+        /subtype.*abstract/,
+      );
+    });
+
+    it('shows the government submitter and withdrawal explanation alongside the organization', async () => {
+      getComment.mockResolvedValue({
+        ...attachmentOnlyDetail,
+        govAgency: 'DOT',
+        govAgencyType: 'State',
+        withdrawn: true,
+        reasonWithdrawn: 'Superseded by X-2',
+      });
+      const result = await runToolContract(findCommentsTool, { comment_id: 'X-1' });
+      expect(result.structuredContent).toMatchObject({
+        govAgency: 'DOT',
+        govAgencyType: 'State',
+        organization: 'Acme Org',
+        reasonWithdrawn: 'Superseded by X-2',
+      });
+      const text = contentText(result);
+      for (const value of ['DOT', 'State', 'Acme Org', 'Superseded by X-2'])
+        expect(text).toContain(value);
+    });
+
     it('carries receivedDate, postmarkDate, and duplicateComments on both surfaces', async () => {
       getComment.mockResolvedValue({
         ...attachmentOnlyDetail,
@@ -701,7 +746,7 @@ describe('findCommentsTool', () => {
       const text = contentText(result);
       expect(text).toContain('received 2023-05-30T04:00:00Z');
       expect(text).toContain('postmarked 2023-05-29T04:00:00Z');
-      // 0 or 1 is an ordinary submission, depending on the agency — no callout.
+      // A count of 1 alone does not establish a campaign.
       expect(text).not.toMatch(/campaign/i);
     });
 

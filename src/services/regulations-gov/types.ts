@@ -17,6 +17,7 @@ export interface JsonApiList<A> {
   data?: Array<JsonApiResource<A>>;
   included?: Array<JsonApiResource<RawAttachmentAttributes>>;
   meta?: {
+    aggregations?: { subtype?: Array<{ label: string; docCount: number }> | null } | null;
     totalElements?: number;
     totalPages?: number;
     hasNextPage?: boolean;
@@ -81,7 +82,9 @@ export interface RawDocumentAttributes {
   openForComment?: boolean | null;
   pageCount?: number | null;
   postedDate?: string | null;
+  reasonWithdrawn?: string | null;
   restrictReasonType?: string | null;
+  subtype?: string | null;
   title?: string | null;
   withdrawn?: boolean | null;
 }
@@ -97,10 +100,13 @@ export interface RawCommentAttributes {
   category?: string | null;
   comment?: string | null;
   commentOnDocumentId?: string | null;
+  docAbstract?: string | null;
   docketId?: string | null;
   documentType?: string | null;
   duplicateComments?: number | null;
   firstName?: string | null;
+  govAgency?: string | null;
+  govAgencyType?: string | null;
   highlightedContent?: string | null;
   lastModifiedDate?: string | null;
   lastName?: string | null;
@@ -108,6 +114,7 @@ export interface RawCommentAttributes {
   organization?: string | null;
   postedDate?: string | null;
   postmarkDate?: string | null;
+  reasonWithdrawn?: string | null;
   receiveDate?: string | null;
   restrictReason?: string | null;
   subtype?: string | null;
@@ -137,6 +144,7 @@ export interface RegDocument {
   frDocNum: string | null;
   objectId: string;
   postedDate: string;
+  subtype: string | null;
   title: string;
   withdrawn: boolean;
 }
@@ -152,6 +160,7 @@ export interface DocketResult {
   modifyDate: string | null;
   objectId: string | null;
   rin: string | null;
+  subtypeCounts?: Array<{ subtype: string; count: number }>;
   title: string;
 }
 
@@ -163,6 +172,7 @@ export interface DocketSummary {
   agencyId: string | null;
   docketId: string;
   docketType: string | null;
+  highlightedContent?: string;
   lastModifiedDate: string | null;
   title: string;
 }
@@ -224,6 +234,8 @@ export interface DocumentDetailResult {
   abstract: string | null;
   /** In upload order, withheld ones included. */
   attachments: Attachment[];
+  commentEndDate: string | null;
+  commentPeriodOpen: boolean | null;
   docketId: string | null;
   documentId: string;
   documentType: string | null;
@@ -234,14 +246,17 @@ export interface DocumentDetailResult {
   /** Null when Regulations.gov reports none or 0 — a file never has zero pages. */
   pageCount: number | null;
   postedDate: string | null;
+  reasonWithdrawn: string | null;
   /** Why the document's content is withheld (e.g. "Copyrighted"), or null. */
   restrictReasonType: string | null;
+  subtype: string | null;
   title: string | null;
   withdrawn: boolean | null;
 }
 
 /** Normalized comment detail. */
 export interface CommentDetailResult {
+  abstract: string | null;
   attachmentOnly: boolean;
   attachments: Attachment[];
   bodyText: string | null;
@@ -250,9 +265,12 @@ export interface CommentDetailResult {
   commentOnDocumentId: string | null;
   docketId: string | null;
   duplicateComments: number | null;
+  govAgency: string | null;
+  govAgencyType: string | null;
   organization: string | null;
   postedDate: string;
   postmarkDate: string | null;
+  reasonWithdrawn: string | null;
   receivedDate: string | null;
   restrictReason: string | null;
   submitterName: string | null;

@@ -12,6 +12,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
+import { normalizeInputs } from '@/services/printed-inputs.js';
 import { getRegulationsGovService } from '@/services/regulations-gov/regulations-gov-service.js';
 import { escapePipes, formatCount } from './format-utils.js';
 import { pageSpan, REGULATIONS_GOV_PAGE_CEILING, raisePerPageAdvice } from './paging.js';
@@ -93,6 +94,10 @@ export const searchDocketsTool = tool('regulations_search_dockets', {
               .string()
               .nullable()
               .describe('Regulations.gov agency acronym (e.g. "FDA", "EPA"), or null.'),
+            highlightedContent: z
+              .string()
+              .optional()
+              .describe('Matching passages in plain text, when Regulations.gov supplies them.'),
             lastModifiedDate: z
               .string()
               .nullable()
@@ -163,7 +168,8 @@ export const searchDocketsTool = tool('regulations_search_dockets', {
     },
   ],
 
-  async handler(input, ctx) {
+  async handler(raw, ctx) {
+    const { input } = normalizeInputs(raw, ctx);
     const service = getRegulationsGovService();
     if (!service.hasKey()) {
       throw ctx.fail('auth_required', 'REGULATIONS_GOV_API_KEY is not configured.');
@@ -254,6 +260,8 @@ export const searchDocketsTool = tool('regulations_search_dockets', {
       lines.push(
         `| ${escapePipes(d.docketId)} | ${escapePipes(d.title)} | ${escapePipes(d.docketType ?? '—')} | ${escapePipes(d.agencyId ?? '—')} | ${escapePipes(d.lastModifiedDate ?? '—')} |`,
       );
+      if (d.highlightedContent)
+        lines.push(`| ↳ Match: ${escapePipes(d.highlightedContent)} | | | | |`);
     }
     return [{ type: 'text', text: lines.join('\n') }];
   },
