@@ -505,6 +505,58 @@ describe('listPublicInspectionTool', () => {
     expect(contentText(result)).toContain('reason invalid_filter');
   });
 
+  it('suggests only top-ranked specific agencies and omits generic-only matches on rejection', async () => {
+    http.route({
+      match: (req) => new URL(req.url).pathname === '/api/v1/agencies.json',
+      respond: Response.json([
+        ...AGENCY_CATALOG,
+        {
+          name: 'Marine Mammal Commission',
+          child_slugs: [],
+          parent_id: null,
+          short_name: 'MMC',
+          slug: 'marine-mammal-commission',
+        },
+        {
+          name: 'Marine Minerals Administration',
+          child_slugs: [],
+          parent_id: 253,
+          short_name: null,
+          slug: 'marine-minerals-administration',
+        },
+      ]),
+    });
+
+    const marine = await runToolContract(listPublicInspectionTool, {
+      agencies: ['National Marine Fisheries Service'],
+    });
+    expect(marine.isError).toBe(true);
+    expect(marine.structuredContent).toMatchObject({
+      error: {
+        message:
+          'Unknown Federal Register agency "National Marine Fisheries Service". Related agencies: Marine Mammal Commission, Marine Minerals Administration.',
+        data: { reason: 'invalid_filter' },
+      },
+    });
+    expect(contentText(marine)).toContain(
+      'Related agencies: Marine Mammal Commission, Marine Minerals Administration.',
+    );
+    expect(contentText(marine)).not.toContain('Agricultural Marketing Service');
+    expect(contentText(marine)).not.toContain('..');
+
+    const generic = await runToolContract(listPublicInspectionTool, {
+      agencies: ['National Service'],
+    });
+    expect(generic.isError).toBe(true);
+    expect(generic.structuredContent).toMatchObject({
+      error: {
+        message: 'Unknown Federal Register agency "National Service".',
+        data: { reason: 'invalid_filter' },
+      },
+    });
+    expect(contentText(generic)).not.toContain('Related agencies:');
+  });
+
   it('raises declared upstream_unavailable on HTML error pages and 5xx responses', async () => {
     http.route({
       match: isCurrentEndpoint,

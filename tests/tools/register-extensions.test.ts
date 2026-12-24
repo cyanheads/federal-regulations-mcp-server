@@ -2,7 +2,7 @@
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
 import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
 import { createFetchMock, runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { documentResource } from '@/mcp-server/resources/definitions/document.resource.js';
 import { getDocumentTool } from '@/mcp-server/tools/definitions/get-document.tool.js';
 import { listOpenCommentsTool } from '@/mcp-server/tools/definitions/list-open-comments.tool.js';
@@ -218,23 +218,507 @@ it('keeps matching documents even when there are no topic buckets', async () => 
     for (const name of ['page', 'per_page', 'order', 'fields[]']) expect(q.has(name)).toBe(false);
   }
 });
-it('sorts months chronologically and skips zero months', async () => {
+it('sorts months chronologically, normalizes keys, and skips zero months', async () => {
   http.route({
     match: /facets\/monthly/,
     respond: () =>
       Response.json({
-        '2024-08-01': { count: 3, name: 'August' },
-        '2024-01-01': { count: 1, name: 'January' },
-        '2024-04-01': { count: 0, name: 'April' },
+        '2024-08-15': { count: 3, name: 'August 2024' },
+        '2024-01-15': { count: 1, name: 'January 2024' },
+        '2024-04-15': { count: 0, name: 'April 2024' },
       }),
+  });
+  http.route({
+    match: /facets\/yearly/,
+    respond: () => Response.json({ '2024-01-01': { count: 4, name: '2024' } }),
   });
   const r = await runToolContract(searchRulesTool, { facet: 'monthly' });
   expect(r.structuredContent).toMatchObject({
     totalCount: 4,
-    facets: [{ name: 'January' }, { name: 'August' }],
+    totalPages: 0,
+    results: [],
+    facets: [
+      { key: '2024-01-01', name: 'January 2024', count: 1 },
+      { key: '2024-08-01', name: 'August 2024', count: 3 },
+    ],
   });
+  expect(text(r)).toContain('2024-01-01');
+  expect(text(r)).not.toContain('2024-01-15');
   expect(text(r)).not.toContain('April');
+  expect(http.calls).toHaveLength(2);
+});
+it('recovers the dropped final month across date, cross-year, zero-month, and same-day windows', async () => {
+  const cases: Array<{
+    name: string;
+    input: Record<string, unknown>;
+    monthly: Record<string, { count: number; name: string }>;
+    yearly: Record<string, { count: number; name: string }>;
+    expectedTotal: number;
+    expectedFacets: Array<{ key: string; name: string; count: number }>;
+  }> = [
+    {
+      name: 'day(gte) > day(lte) live capture (2024-01-15..2024-03-10)',
+      input: {
+        facet: 'monthly',
+        type: ['RULE'],
+        published_after: '2024-01-15',
+        published_before: '2024-03-10',
+      },
+      monthly: {
+        '2024-01-15': { count: 143, name: 'January 2024' },
+        '2024-02-15': { count: 211, name: 'February 2024' },
+      },
+      yearly: { '2024-01-01': { count: 432, name: '2024' } },
+      expectedTotal: 432,
+      expectedFacets: [
+        { key: '2024-01-01', name: 'January 2024', count: 143 },
+        { key: '2024-02-01', name: 'February 2024', count: 211 },
+        { key: '2024-03-01', name: 'March 2024', count: 78 },
+      ],
+    },
+    {
+      name: 'day(gte) === day(lte) (2024-01-15..2024-03-15)',
+      input: {
+        facet: 'monthly',
+        type: ['RULE'],
+        published_after: '2024-01-15',
+        published_before: '2024-03-15',
+      },
+      monthly: {
+        '2024-01-15': { count: 143, name: 'January 2024' },
+        '2024-02-15': { count: 211, name: 'February 2024' },
+      },
+      yearly: { '2024-01-01': { count: 505, name: '2024' } },
+      expectedTotal: 505,
+      expectedFacets: [
+        { key: '2024-01-01', name: 'January 2024', count: 143 },
+        { key: '2024-02-01', name: 'February 2024', count: 211 },
+        { key: '2024-03-01', name: 'March 2024', count: 151 },
+      ],
+    },
+    {
+      name: 'month-end day 31 clamped to Feb 29 (2024-01-31..2024-03-15)',
+      input: {
+        facet: 'monthly',
+        type: ['RULE'],
+        published_after: '2024-01-31',
+        published_before: '2024-03-15',
+      },
+      monthly: {
+        '2024-01-31': { count: 8, name: 'January 2024' },
+        '2024-02-29': { count: 211, name: 'February 2024' },
+      },
+      yearly: { '2024-01-01': { count: 370, name: '2024' } },
+      expectedTotal: 370,
+      expectedFacets: [
+        { key: '2024-01-01', name: 'January 2024', count: 8 },
+        { key: '2024-02-01', name: 'February 2024', count: 211 },
+        { key: '2024-03-01', name: 'March 2024', count: 151 },
+      ],
+    },
+    {
+      name: 'same-day window returns {} monthly (2024-03-05..2024-03-05)',
+      input: {
+        facet: 'monthly',
+        type: ['RULE'],
+        published_after: '2024-03-05',
+        published_before: '2024-03-05',
+      },
+      monthly: {},
+      yearly: { '2024-01-01': { count: 12, name: '2024' } },
+      expectedTotal: 12,
+      expectedFacets: [{ key: '2024-03-01', name: 'March 2024', count: 12 }],
+    },
+    {
+      name: 'day-1 same-day window returns {} monthly (2024-03-01..2024-03-01)',
+      input: {
+        facet: 'monthly',
+        type: ['RULE'],
+        published_after: '2024-03-01',
+        published_before: '2024-03-01',
+      },
+      monthly: {},
+      yearly: { '2024-01-01': { count: 13, name: '2024' } },
+      expectedTotal: 13,
+      expectedFacets: [{ key: '2024-03-01', name: 'March 2024', count: 13 }],
+    },
+    {
+      name: 'day-1 end with omitted published_after (lte=2024-03-01)',
+      input: { facet: 'monthly', published_before: '2024-03-01' },
+      monthly: {
+        '2024-01-01': { count: 100, name: 'January 2024' },
+        '2024-02-01': { count: 200, name: 'February 2024' },
+      },
+      yearly: { '2024-01-01': { count: 313, name: '2024' } },
+      expectedTotal: 313,
+      expectedFacets: [
+        { key: '2024-01-01', name: 'January 2024', count: 100 },
+        { key: '2024-02-01', name: 'February 2024', count: 200 },
+        { key: '2024-03-01', name: 'March 2024', count: 13 },
+      ],
+    },
+    {
+      name: '1994-01-01 upper bound with omitted published_after returns {} monthly',
+      input: { facet: 'monthly', published_before: '1994-01-01' },
+      monthly: {},
+      yearly: { '1994-01-01': { count: 5, name: '1994' } },
+      expectedTotal: 5,
+      expectedFacets: [{ key: '1994-01-01', name: 'January 1994', count: 5 }],
+    },
+    {
+      name: 'cross-year drop from Dec to Jan (2023-12-15..2024-01-10)',
+      input: {
+        facet: 'monthly',
+        published_after: '2023-12-15',
+        published_before: '2024-01-10',
+      },
+      monthly: { '2023-12-15': { count: 90, name: 'December 2023' } },
+      yearly: {
+        '2023-01-01': { count: 90, name: '2023' },
+        '2024-01-01': { count: 44, name: '2024' },
+      },
+      expectedTotal: 134,
+      expectedFacets: [
+        { key: '2023-12-01', name: 'December 2023', count: 90 },
+        { key: '2024-01-01', name: 'January 2024', count: 44 },
+      ],
+    },
+    {
+      name: 'zero intermediate month preserves lastRawYM before filtering (2024-01-20..2024-03-10)',
+      input: {
+        facet: 'monthly',
+        published_after: '2024-01-20',
+        published_before: '2024-03-10',
+      },
+      monthly: {
+        '2024-01-20': { count: 5, name: 'January 2024' },
+        '2024-02-20': { count: 0, name: 'February 2024' },
+      },
+      yearly: { '2024-01-01': { count: 9, name: '2024' } },
+      expectedTotal: 9,
+      expectedFacets: [
+        { key: '2024-01-01', name: 'January 2024', count: 5 },
+        { key: '2024-03-01', name: 'March 2024', count: 4 },
+      ],
+    },
+    {
+      name: 'all-zero returned months still recover dropped final month',
+      input: {
+        facet: 'monthly',
+        published_after: '2024-01-20',
+        published_before: '2024-03-10',
+      },
+      monthly: {
+        '2024-01-20': { count: 0, name: 'January 2024' },
+        '2024-02-20': { count: 0, name: 'February 2024' },
+      },
+      yearly: { '2024-01-01': { count: 4, name: '2024' } },
+      expectedTotal: 4,
+      expectedFacets: [{ key: '2024-03-01', name: 'March 2024', count: 4 }],
+    },
+    {
+      name: 'omitted published_before with empty monthly on single-day recent start',
+      input: { facet: 'monthly', published_after: '2026-12-23' },
+      monthly: {},
+      yearly: { '2026-01-01': { count: 7, name: '2026' } },
+      expectedTotal: 7,
+      expectedFacets: [{ key: '2026-12-01', name: 'December 2026', count: 7 }],
+    },
+    {
+      name: 'omitted published_before with non-empty monthly dropping final month',
+      input: { facet: 'monthly', published_after: '2026-11-30' },
+      monthly: { '2026-11-30': { count: 14, name: 'November 2026' } },
+      yearly: { '2026-01-01': { count: 40, name: '2026' } },
+      expectedTotal: 40,
+      expectedFacets: [
+        { key: '2026-11-01', name: 'November 2026', count: 14 },
+        { key: '2026-12-01', name: 'December 2026', count: 26 },
+      ],
+    },
+  ];
+
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-23T18:00:00Z'));
+  try {
+    for (const c of cases) {
+      http.reset();
+      http.route({ match: /facets\/monthly/, respond: () => Response.json(c.monthly) });
+      http.route({ match: /facets\/yearly/, respond: () => Response.json(c.yearly) });
+      const r = await runToolContract(searchRulesTool, c.input);
+      expect(r.isError, c.name).toBeFalsy();
+      expect(r.structuredContent, c.name).toMatchObject({
+        results: [],
+        totalCount: c.expectedTotal,
+        totalPages: 0,
+        facets: c.expectedFacets,
+      });
+      const rendered = text(r);
+      for (const row of c.expectedFacets) {
+        expect(rendered, c.name).toContain(`| ${row.key} | ${row.name} |`);
+      }
+      expect(http.calls, c.name).toHaveLength(2);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it('treats empty {} period responses as zero matches across yearly, quarterly, monthly, and type', async () => {
+  for (const [facet, expectedCalls] of [
+    ['yearly', 1],
+    ['quarterly', 1],
+    ['monthly', 2],
+    ['type', 2],
+  ] as const) {
+    http.reset();
+    http.route({ match: /facets\//, respond: () => Response.json({}) });
+    const r = await runToolContract(searchRulesTool, {
+      facet,
+      published_after: '2027-01-01',
+    });
+    expect(r.isError, facet).toBeFalsy();
+    expect(r.structuredContent, facet).toMatchObject({
+      results: [],
+      facets: [],
+      totalCount: 0,
+      totalPages: 0,
+      notice: expect.stringContaining('2027-01-01'),
+    });
+    expect(text(r), facet).toContain('2027-01-01');
+    expect(http.calls, facet).toHaveLength(expectedCalls);
+  }
+});
+it('rejects inconsistent monthly vs yearly totals as upstream_unavailable instead of guessing', async () => {
+  const inconsistent: Array<{
+    name: string;
+    input: Record<string, unknown>;
+    monthly: Record<string, { count: number; name: string }>;
+    yearly: Record<string, { count: number; name: string }>;
+  }> = [
+    {
+      name: 'yearly total less than monthly sum',
+      input: { facet: 'monthly', published_after: '2024-01-15', published_before: '2024-03-10' },
+      monthly: { '2024-01-15': { count: 50, name: 'January 2024' } },
+      yearly: { '2024-01-01': { count: 40, name: '2024' } },
+    },
+    {
+      name: 'recovered nextMonth exceeds published_before',
+      input: { facet: 'monthly', published_after: '2024-01-01', published_before: '2024-02-28' },
+      monthly: {
+        '2024-01-01': { count: 10, name: 'January 2024' },
+        '2024-02-01': { count: 20, name: 'February 2024' },
+      },
+      yearly: { '2024-01-01': { count: 35, name: '2024' } },
+    },
+    {
+      name: 'prior year mismatch when recovering next year',
+      input: { facet: 'monthly', published_after: '2023-12-15', published_before: '2024-01-10' },
+      monthly: { '2023-12-15': { count: 10, name: 'December 2023' } },
+      yearly: {
+        '2023-01-01': { count: 12, name: '2023' },
+        '2024-01-01': { count: 5, name: '2024' },
+      },
+    },
+    {
+      name: 'equal totals but per-year disagreement',
+      input: { facet: 'monthly', published_after: '2023-12-01', published_before: '2024-01-31' },
+      monthly: {
+        '2023-12-01': { count: 10, name: 'December 2023' },
+        '2024-01-01': { count: 5, name: 'January 2024' },
+      },
+      yearly: {
+        '2023-01-01': { count: 5, name: '2023' },
+        '2024-01-01': { count: 10, name: '2024' },
+      },
+    },
+    {
+      name: 'empty monthly with positive yearly and no date bounds',
+      input: { facet: 'monthly' },
+      monthly: {},
+      yearly: { '2024-01-01': { count: 10, name: '2024' } },
+    },
+    {
+      name: 'empty monthly with positive yearly across multi-month window',
+      input: { facet: 'monthly', published_after: '2024-01-01', published_before: '2024-03-10' },
+      monthly: {},
+      yearly: { '2024-01-01': { count: 10, name: '2024' } },
+    },
+    {
+      name: 'empty monthly with published_before after 1994-01-01 and no published_after',
+      input: { facet: 'monthly', published_before: '2024-03-01' },
+      monthly: {},
+      yearly: { '2024-01-01': { count: 10, name: '2024' } },
+    },
+    {
+      name: 'empty monthly with pre-1994 published_before and no published_after',
+      input: { facet: 'monthly', published_before: '1993-06-15' },
+      monthly: {},
+      yearly: { '1993-01-01': { count: 10, name: '1993' } },
+    },
+    {
+      name: 'empty monthly with past-month published_after and omitted published_before',
+      input: { facet: 'monthly', published_after: '2024-01-15' },
+      monthly: {},
+      yearly: { '2024-01-01': { count: 500, name: '2024' } },
+    },
+    {
+      name: 'empty monthly with same-month bounds but yearly reports different year',
+      input: { facet: 'monthly', published_after: '2024-03-05', published_before: '2024-03-05' },
+      monthly: {},
+      yearly: { '2023-01-01': { count: 10, name: '2023' } },
+    },
+    {
+      name: 'duplicate YYYY-MM keys in monthly payload',
+      input: { facet: 'monthly', published_after: '2024-01-01', published_before: '2024-01-31' },
+      monthly: {
+        '2024-01-01': { count: 5, name: 'January 2024' },
+        '2024-01-15': { count: 5, name: 'January 2024' },
+      },
+      yearly: { '2024-01-01': { count: 10, name: '2024' } },
+    },
+    {
+      name: 'duplicate YYYY keys in yearly payload',
+      input: { facet: 'monthly', published_after: '2024-01-01', published_before: '2024-01-31' },
+      monthly: { '2024-01-01': { count: 10, name: 'January 2024' } },
+      yearly: {
+        '2024-01-01': { count: 5, name: '2024' },
+        '2024-06-01': { count: 5, name: '2024' },
+      },
+    },
+  ];
+
+  for (const c of inconsistent) {
+    http.reset();
+    http.route({ match: /facets\/monthly/, respond: () => Response.json(c.monthly) });
+    http.route({ match: /facets\/yearly/, respond: () => Response.json(c.yearly) });
+    const r = await runToolContract(searchRulesTool, c.input);
+    expect(r.structuredContent, c.name).toMatchObject({
+      error: { data: { reason: 'upstream_unavailable' } },
+    });
+  }
+});
+it('keeps quarterly and yearly single-request and preserves rewrite notices on recovered monthly facets', async () => {
+  http.route({
+    match: /facets\/quarterly/,
+    respond: () => Response.json({ '2024-01-01': { count: 12, name: 'Q1 2024' } }),
+  });
+  const q = await runToolContract(searchRulesTool, { facet: 'quarterly' });
+  expect(q.structuredContent).toMatchObject({ totalCount: 12, facets: [{ key: '2024-01-01' }] });
   expect(http.calls).toHaveLength(1);
+
+  http.reset();
+  http.route({
+    match: /agencies\.json/,
+    respond: () =>
+      Response.json([
+        {
+          slug: 'financial-crimes-enforcement-network',
+          name: 'Financial Crimes Enforcement Network',
+          short_name: 'TD',
+          parent_id: 497,
+          child_slugs: [],
+        },
+      ]),
+  });
+  http.route({
+    match: /facets\/monthly/,
+    respond: () => Response.json({ '2024-01-15': { count: 3, name: 'January 2024' } }),
+  });
+  http.route({
+    match: /facets\/yearly/,
+    respond: () => Response.json({ '2024-01-01': { count: 5, name: '2024' } }),
+  });
+  const m = await runToolContract(searchRulesTool, {
+    facet: 'monthly',
+    agencies: ['FinCEN'],
+    published_after: '2024-01-15',
+    published_before: '2024-02-10',
+  });
+  expect(m.structuredContent).toMatchObject({
+    totalCount: 5,
+    facets: [
+      { key: '2024-01-01', name: 'January 2024', count: 3 },
+      { key: '2024-02-01', name: 'February 2024', count: 2 },
+    ],
+    notice: expect.stringContaining('financial-crimes-enforcement-network'),
+  });
+  expect(text(m)).toContain('financial-crimes-enforcement-network');
+  expect(http.calls).toHaveLength(3);
+});
+it('resolves fallback acronyms across search_rules (search, citation, facet), open_comments, and public_inspection', async () => {
+  const five = [
+    {
+      slug: 'financial-crimes-enforcement-network',
+      name: 'Financial Crimes Enforcement Network',
+      short_name: 'TD',
+      parent_id: 497,
+      child_slugs: [],
+    },
+    {
+      slug: 'national-endowment-for-the-humanities',
+      name: 'National Endowment for the Humanities',
+      short_name: null,
+      parent_id: 342,
+      child_slugs: [],
+    },
+    {
+      slug: 'institute-of-museum-and-library-services',
+      name: 'Institute of Museum and Library Services',
+      short_name: null,
+      parent_id: 342,
+      child_slugs: [],
+    },
+    {
+      slug: 'community-living-administration',
+      name: 'Community Living Administration',
+      short_name: null,
+      parent_id: 221,
+      child_slugs: [],
+    },
+    {
+      slug: 'bureau-of-the-fiscal-service',
+      name: 'Bureau of the Fiscal Service',
+      short_name: null,
+      parent_id: 497,
+      child_slugs: [],
+    },
+  ];
+  http.route({ match: /agencies\.json/, respond: () => Response.json(five) });
+  http.route({
+    match: /documents\.json|current\.json/,
+    respond: () => Response.json({ count: 0 }),
+  });
+  http.route({
+    match: /facets\/yearly/,
+    respond: () => Response.json({ '2024-01-01': { count: 1, name: '2024' } }),
+  });
+
+  const pairs = [
+    ['FinCEN', 'financial-crimes-enforcement-network'],
+    ['NEH', 'national-endowment-for-the-humanities'],
+    ['IMLS', 'institute-of-museum-and-library-services'],
+    ['ACL', 'community-living-administration'],
+    ['BFS', 'bureau-of-the-fiscal-service'],
+  ] as const;
+
+  for (const [acronym, slug] of pairs) {
+    for (const r of [
+      await runToolContract(searchRulesTool, { agencies: [acronym] }),
+      await runToolContract(searchRulesTool, {
+        agencies: [acronym],
+        citation: '89 FR 49102',
+        citation_date: '2024-06-11',
+      }),
+      await runToolContract(searchRulesTool, { agencies: [acronym], facet: 'yearly' }),
+      await runToolContract(listOpenCommentsTool, { agencies: [acronym] }),
+      await runToolContract(listPublicInspectionTool, { agencies: [acronym] }),
+    ]) {
+      expect(r.isError, `${acronym}`).toBeFalsy();
+      expect(r.structuredContent, `${acronym}`).toMatchObject({
+        notice: expect.stringContaining(`agencies "${acronym}" read as ${slug}.`),
+      });
+      expect(text(r), `${acronym}`).toContain(slug);
+    }
+  }
 });
 it('reports empty periods with the ordinary no-match notice', async () => {
   http.route({
@@ -248,16 +732,19 @@ it('reports empty periods with the ordinary no-match notice', async () => {
     notice: expect.stringContaining('nomatch'),
   });
 });
-it.each([{}, { '2024-01-01': { count: -1, name: 'year' } }, { year: { count: 0, name: 'year' } }])(
-  'rejects malformed periods %j',
-  async (bad) => {
-    http.route({ match: /facets\/yearly/, respond: () => Response.json(bad) });
-    const r = await runToolContract(searchRulesTool, { facet: 'yearly' });
-    expect(r.structuredContent).toMatchObject({
-      error: { data: { reason: 'upstream_unavailable' } },
-    });
-  },
-);
+it.each([
+  [[]],
+  [null],
+  ['bad'],
+  [{ '2024-01-01': { count: -1, name: 'year' } }],
+  [{ year: { count: 0, name: 'year' } }],
+])('rejects malformed periods %j', async (bad) => {
+  http.route({ match: /facets\/yearly/, respond: () => Response.json(bad) });
+  const r = await runToolContract(searchRulesTool, { facet: 'yearly' });
+  expect(r.structuredContent).toMatchObject({
+    error: { data: { reason: 'upstream_unavailable' } },
+  });
+});
 it('rejects citation with facets before contacting the Register', async () => {
   const r = await runToolContract(searchRulesTool, {
     facet: 'agency',

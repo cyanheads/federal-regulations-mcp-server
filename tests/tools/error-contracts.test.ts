@@ -1186,6 +1186,71 @@ describe('invalid_filter reaches the caller', () => {
     expect(hint).toMatch(/YYYY-MM-DD/);
   });
 
+  it('punctuates agency suggestions without doubling an existing period', async () => {
+    const stub = {} as AppConfig & StorageService;
+    const catalog = [
+      {
+        slug: 'land-management-bureau',
+        name: 'Land Management Bureau',
+        short_name: 'BLM',
+        parent_id: 253,
+      },
+      {
+        slug: 'alcohol-and-tobacco-tax-and-trade-bureau',
+        name: 'Alcohol and Tobacco Tax and Trade Bureau',
+        short_name: 'TTB',
+        parent_id: 497,
+      },
+    ];
+    const serveRejection = (errors: Record<string, unknown>) => {
+      initFederalRegisterService(stub, stub);
+      http.reset();
+      http.route(
+        { match: /\/agencies\.json$/, respond: () => Response.json(catalog) },
+        { match: /\/documents\.json/, respond: () => rejected(errors) },
+      );
+    };
+
+    try {
+      // Single rejected agencies field without trailing period gets one period before Related agencies.
+      serveRejection({ agencies: 'invalid value' });
+      const single = surfaces(
+        await runToolContract(searchRulesTool, { agencies: ['Bureau of Land Management'] }),
+      );
+      expect(single.error.message).toBe(
+        'The Federal Register rejected the request — `agencies`: invalid value. Related agencies: Land Management Bureau.',
+      );
+      expect(single.text).toContain('invalid value. Related agencies: Land Management Bureau.');
+
+      // Combined rejection ending with a period does not emit "..".
+      serveRejection({
+        agencies: 'invalid value',
+        publication_date: 'Publication Date is not a valid date.',
+      });
+      const combined = surfaces(
+        await runToolContract(searchRulesTool, {
+          agencies: ['Bureau of Land Management'],
+          published_after: '2025-01-01',
+        }),
+      );
+      expect(combined.error.message).toBe(
+        'The Federal Register rejected the request — `agencies`: invalid value; `published_after`: Publication Date is not a valid date. Related agencies: Land Management Bureau.',
+      );
+      expect(combined.error.message).not.toContain('..');
+
+      // Generic-only agency emits no suggestions and no stray period.
+      serveRejection({ agencies: 'invalid value' });
+      const generic = surfaces(
+        await runToolContract(searchRulesTool, { agencies: ['National Bureau'] }),
+      );
+      expect(generic.error.message).toBe(
+        'The Federal Register rejected the request — `agencies`: invalid value',
+      );
+    } finally {
+      initFederalRegisterService(stub, stub);
+    }
+  });
+
   it('maps comment_date to closing_before on the open-comment window', async () => {
     serveEverything(() => rejected({ comment_date: 'Comment Close Date is not a valid date.' }));
     const { error, text } = surfaces(

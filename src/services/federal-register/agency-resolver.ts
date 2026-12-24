@@ -7,6 +7,77 @@ import { requestBudget } from '../request-budget.js';
 const CATALOG_TTL_MS = 24 * 60 * 60 * 1_000;
 const LOOKUP_TIMEOUT_MS = 2_000;
 
+/**
+ * Fallback acronyms for active Federal Register agencies that lack a catalog
+ * `short_name` or carry only a parent code (`"TD"`). Seeded only when the
+ * target slug exists in the loaded catalog and the catalog does not already
+ * map the acronym.
+ */
+const FALLBACK_ACRONYMS: ReadonlyArray<readonly [acronym: string, slug: string]> = [
+  ['fincen', 'financial-crimes-enforcement-network'],
+  ['neh', 'national-endowment-for-the-humanities'],
+  ['imls', 'institute-of-museum-and-library-services'],
+  ['acl', 'community-living-administration'],
+  ['bfs', 'bureau-of-the-fiscal-service'],
+];
+
+const FUNCTION_WORDS = new Set([
+  'of',
+  'the',
+  'and',
+  'for',
+  'in',
+  'on',
+  'to',
+  'by',
+  'at',
+  'as',
+  'or',
+  'an',
+  'with',
+  'from',
+  'under',
+  'into',
+]);
+
+/** Generic structural and country words that can break ties but cannot match on their own. */
+const GENERIC_WORDS = new Set([
+  'agency',
+  'agencies',
+  'administration',
+  'american',
+  'america',
+  'authority',
+  'board',
+  'bureau',
+  'center',
+  'centers',
+  'commission',
+  'committee',
+  'corporation',
+  'council',
+  'department',
+  'division',
+  'federal',
+  'foundation',
+  'government',
+  'institute',
+  'institutes',
+  'interagency',
+  'national',
+  'office',
+  'offices',
+  'program',
+  'programs',
+  'service',
+  'services',
+  'states',
+  'system',
+  'systems',
+  'united',
+  'us',
+]);
+
 const agencyCatalog = z
   .array(
     z.object({
@@ -32,6 +103,7 @@ interface Catalog {
   byName: Map<string, Agency>;
   byNormalized: Map<string, Agency | null>;
   bySlug: Map<string, Agency>;
+  searchable: Array<{ name: string; tokens: Set<string> }>;
 }
 
 function normalizedName(name: string): string {
@@ -50,20 +122,52 @@ function normalizedName(name: string): string {
   return words.slice(start).join(' ');
 }
 
+function suggestionTokens(text: string): Set<string> {
+  const tokens = new Set<string>();
+  for (const word of text
+    .toLowerCase()
+    .replace(/['’.]/g, '')
+    .split(/[^a-z0-9]+/)) {
+    if (word.length > 1 && !FUNCTION_WORDS.has(word)) tokens.add(word);
+  }
+  return tokens;
+}
+
 function suggest(values: string[], catalog: Catalog): string {
-  const words = new Set(
-    values
-      .flatMap((v) => normalizedName(v).split(/[\s-]+/))
-      .filter((w) => w && !['department', 'of', 'the', 'and'].includes(w)),
-  );
-  const names = [...catalog.bySlug.values()]
-    .filter((a) =>
-      normalizedName(a.name)
-        .split(/[\s-]+/)
-        .some((w) => words.has(w)),
-    )
-    .map((a) => a.name);
-  return names.length ? ` Related agencies: ${names.join(', ')}.` : '';
+  const matched = new Set<string>();
+  for (const value of values) {
+    const specificTokens: string[] = [];
+    const genericTokens: string[] = [];
+    for (const token of suggestionTokens(value)) {
+      (GENERIC_WORDS.has(token) ? genericTokens : specificTokens).push(token);
+    }
+    if (!specificTokens.length) continue;
+    let bestSpecific = 0;
+    let bestTotal = 0;
+    let best: string[] = [];
+    for (const agency of catalog.searchable) {
+      let specific = 0;
+      for (const token of specificTokens) {
+        if (agency.tokens.has(token)) specific++;
+      }
+      if (specific === 0 || specific < bestSpecific) continue;
+      let total = specific;
+      for (const token of genericTokens) {
+        if (agency.tokens.has(token)) total++;
+      }
+      if (specific > bestSpecific || total > bestTotal) {
+        bestSpecific = specific;
+        bestTotal = total;
+        best = [agency.name];
+      } else if (total === bestTotal) {
+        best.push(agency.name);
+      }
+    }
+    for (const name of best) matched.add(name);
+  }
+  if (!matched.size) return '';
+  const names = [...matched].sort((a, b) => a.localeCompare(b, 'en'));
+  return ` Related agencies: ${names.join(', ')}.`;
 }
 
 function indexCatalog(agencies: Agency[]): Catalog {
@@ -82,7 +186,16 @@ function indexCatalog(agencies: Agency[]): Catalog {
     if (matches) matches.push(agency);
     else byAcronym.set(key, [agency]);
   }
-  return { bySlug, byName, byAcronym, byNormalized };
+  for (const [key, slug] of FALLBACK_ACRONYMS) {
+    if (byAcronym.has(key)) continue;
+    const agency = bySlug.get(slug);
+    if (agency) byAcronym.set(key, [agency]);
+  }
+  const searchable = [...bySlug.values()].map((agency) => ({
+    name: agency.name,
+    tokens: suggestionTokens(agency.name),
+  }));
+  return { bySlug, byName, byAcronym, byNormalized, searchable };
 }
 
 /** Only public inspection filters locally, without an upstream validator for unknown values. */
@@ -200,7 +313,7 @@ export class AgencyResolver {
       ...resolved,
       suggestions: () =>
         suggest(
-          resolved.agencies.filter((v) => !catalog.bySlug.has(v)),
+          resolved.agencies.filter((v) => !catalog.bySlug.has(v.toLowerCase())),
           catalog,
         ),
     };

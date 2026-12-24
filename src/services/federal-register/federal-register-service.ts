@@ -134,10 +134,128 @@ const facetBuckets = z.record(
   z.string().trim().min(1),
   z.object({ name: z.string().min(1), count: z.int().nonnegative() }),
 );
+type FacetBuckets = z.infer<typeof facetBuckets>;
 const periodBuckets = z.record(z.iso.date(), facetBuckets.valueType);
+
+function invalidFacetResponse(): McpError {
+  return serviceUnavailable('Invalid Federal Register facet response.', {
+    reason: 'upstream_unavailable',
+  });
+}
+
+const MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+] as const;
+
+/** Earliest Federal Register publication date (the API's monthly facet default start). */
+const FR_EARLIEST_DATE = '1994-01-01';
 
 function isPeriodFacet(facet: FrFacet) {
   return facet === 'monthly' || facet === 'quarterly' || facet === 'yearly';
+}
+
+function nextMonth(ym: string): string {
+  const year = Number(ym.slice(0, 4));
+  const month = Number(ym.slice(5, 7));
+  return month === 12
+    ? `${String(year + 1).padStart(4, '0')}-01`
+    : `${String(year).padStart(4, '0')}-${String(month + 1).padStart(2, '0')}`;
+}
+
+function monthYearLabel(ym: string): string {
+  return `${MONTH_NAMES[Number(ym.slice(5, 7)) - 1]} ${ym.slice(0, 4)}`;
+}
+
+/**
+ * The sole `YYYY-MM` that can hold matches when `facets/monthly` returned `{}`
+ * (a single-day window where FR's `cursor < end_date` stops immediately).
+ */
+function emptyMonthlyTarget(params: FrSearchParams): string | undefined {
+  if (params.publishedAfter && params.publishedBefore) {
+    const startYM = params.publishedAfter.slice(0, 7);
+    return startYM === params.publishedBefore.slice(0, 7) ? startYM : undefined;
+  }
+  if (params.publishedAfter && params.publishedAfter.slice(0, 7) >= easternToday().slice(0, 7)) {
+    return params.publishedAfter.slice(0, 7);
+  }
+  if (params.publishedBefore === FR_EARLIEST_DATE) {
+    return FR_EARLIEST_DATE.slice(0, 7);
+  }
+  return undefined;
+}
+
+/**
+ * Reconcile raw `facets/monthly` against `facets/yearly`. FR's monthly loop
+ * stops at `cursor < end_date`, dropping at most the final month whenever
+ * `day(start) >= day(end)` (and returning `{}` on a single-day window), and
+ * keys buckets by the stepped day rather than day 1. Recover the final month
+ * only when every per-year sum invariant holds; reject inconsistencies as
+ * `upstream_unavailable` rather than guessing.
+ */
+function reconcileMonthlyFacets(
+  rawMonthly: FacetBuckets,
+  rawYearly: FacetBuckets,
+  params: FrSearchParams,
+): { facets: Array<{ key: string; name: string; count: number }>; totalCount: number } {
+  const yearlyByYear = new Map<string, number>();
+  let totalCount = 0;
+  for (const [key, { count }] of Object.entries(rawYearly)) {
+    const year = key.slice(0, 4);
+    if (yearlyByYear.has(year)) throw invalidFacetResponse();
+    yearlyByYear.set(year, count);
+    totalCount += count;
+  }
+
+  const monthlyByYear = new Map<string, number>();
+  const seenMonths = new Set<string>();
+  const rows: Array<{ key: string; name: string; count: number }> = [];
+  let monthlySum = 0;
+  let lastRawYM: string | undefined;
+
+  for (const [key, { name, count }] of Object.entries(rawMonthly)) {
+    const ym = key.slice(0, 7);
+    if (seenMonths.has(ym)) throw invalidFacetResponse();
+    seenMonths.add(ym);
+    if (lastRawYM === undefined || ym > lastRawYM) lastRawYM = ym;
+    const year = key.slice(0, 4);
+    monthlyByYear.set(year, (monthlyByYear.get(year) ?? 0) + count);
+    monthlySum += count;
+    if (count > 0) rows.push({ key: `${ym}-01`, name, count });
+  }
+
+  if (totalCount < monthlySum) throw invalidFacetResponse();
+
+  const missing = totalCount - monthlySum;
+  if (missing > 0) {
+    const targetYM = lastRawYM !== undefined ? nextMonth(lastRawYM) : emptyMonthlyTarget(params);
+    if (!targetYM) throw invalidFacetResponse();
+    if (params.publishedBefore && targetYM > params.publishedBefore.slice(0, 7)) {
+      throw invalidFacetResponse();
+    }
+    const targetYear = targetYM.slice(0, 4);
+    monthlyByYear.set(targetYear, (monthlyByYear.get(targetYear) ?? 0) + missing);
+    rows.push({ key: `${targetYM}-01`, name: monthYearLabel(targetYM), count: missing });
+  }
+
+  for (const year of new Set([...yearlyByYear.keys(), ...monthlyByYear.keys()])) {
+    if ((yearlyByYear.get(year) ?? 0) !== (monthlyByYear.get(year) ?? 0)) {
+      throw invalidFacetResponse();
+    }
+  }
+
+  rows.sort((a, b) => a.key.localeCompare(b.key));
+  return { facets: rows, totalCount };
 }
 
 /** Fields requested from the list/search endpoint. */
@@ -327,7 +445,7 @@ export class FederalRegisterService {
     };
     const rewrites = resolution?.rewrites.length ? { agencyRewrites: resolution.rewrites } : {};
     if (params.facet) {
-      const buckets = async (facet: FrFacet) => {
+      const rawFacet = async (facet: FrFacet) => {
         const period = isPeriodFacet(facet);
         const data = await this.fetchJson<unknown>(
           `${this.baseUrl}/documents/facets/${facet}?${search}`,
@@ -336,21 +454,34 @@ export class FederalRegisterService {
           [400],
         ).catch(onError);
         const parsed = (period ? periodBuckets : facetBuckets).safeParse(data);
-        if (!parsed.success || (period && !Object.keys(parsed.data).length))
-          throw serviceUnavailable('Invalid Federal Register facet response.', {
-            reason: 'upstream_unavailable',
-          });
-        return Object.entries(parsed.data)
+        if (!parsed.success) throw invalidFacetResponse();
+        return parsed.data;
+      };
+      const toRows = (data: FacetBuckets, period: boolean) =>
+        Object.entries(data)
           .map(([key, value]) => ({ key, ...value }))
           .filter((row) => !period || row.count > 0)
           .sort((a, b) => (period ? 0 : b.count - a.count) || a.key.localeCompare(b.key));
-      };
+
+      if (params.facet === 'monthly') {
+        const [rawMonthly, rawYearly] = await Promise.all([
+          rawFacet('monthly'),
+          rawFacet('yearly'),
+        ]);
+        const { facets, totalCount } = reconcileMonthlyFacets(rawMonthly, rawYearly, params);
+        return { results: [], facets, totalCount, ...rewrites };
+      }
       // Only period buckets count every matching document exactly once.
-      const [facets, years] = await Promise.all([
-        buckets(params.facet),
-        isPeriodFacet(params.facet) ? undefined : buckets('yearly'),
+      const period = isPeriodFacet(params.facet);
+      const [rawPrimary, rawYears] = await Promise.all([
+        rawFacet(params.facet),
+        period ? undefined : rawFacet('yearly'),
       ]);
-      const totalCount = (years ?? facets).reduce((sum, row) => sum + row.count, 0);
+      const facets = toRows(rawPrimary, period);
+      const totalCount = (rawYears ? Object.values(rawYears) : facets).reduce(
+        (sum, row) => sum + row.count,
+        0,
+      );
       return { results: [], facets, totalCount, ...rewrites };
     }
     search.set('per_page', String(params.perPage));
@@ -1015,8 +1146,11 @@ function filterRejection(
       ),
     ),
   ];
+  const base = `The Federal Register rejected the request — ${rejected.map((r) => r.text).join('; ')}`;
+  const related = rejected.some((r) => r.field === 'agencies') ? (suggestions?.() ?? '') : '';
+  const message = related ? `${base.endsWith('.') ? base : `${base}.`}${related}` : base;
   return validationError(
-    `The Federal Register rejected the request — ${rejected.map((r) => r.text).join('; ')}${rejected.some((r) => r.field === 'agencies') ? (suggestions?.() ?? '') : ''}`,
+    message,
     {
       reason: 'invalid_filter',
       parameters: rejected.flatMap((r) => r.parameters),

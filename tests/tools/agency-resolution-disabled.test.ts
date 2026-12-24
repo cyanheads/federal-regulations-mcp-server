@@ -69,11 +69,20 @@ it('passes agency filters upstream verbatim when catalog resolution is disabled'
   ]);
   http.install();
   try {
-    const result = await runToolContract(searchRulesTool, { agencies: ['EPA'] });
+    const result = await runToolContract(searchRulesTool, {
+      agencies: ['EPA', 'FinCEN', 'NEH', 'IMLS', 'ACL', 'BFS'],
+    });
     expect(result.isError).toBeFalsy();
     expect(http.calls).toHaveLength(1);
     const query = new URL(http.calls[0]!.request.url).searchParams;
-    expect(query.getAll('conditions[agencies][]')).toEqual(['EPA']);
+    expect(query.getAll('conditions[agencies][]')).toEqual([
+      'EPA',
+      'FinCEN',
+      'NEH',
+      'IMLS',
+      'ACL',
+      'BFS',
+    ]);
   } finally {
     http.restore();
   }
