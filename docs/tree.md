@@ -1,6 +1,6 @@
 # federal-regulations-mcp-server - Directory Structure
 
-Generated on: 2026-12-22 14:54:34
+Generated on: 2026-12-24 01:59:45
 
 ```text
 federal-regulations-mcp-server/
@@ -266,6 +266,7 @@ federal-regulations-mcp-server/
 │   │   ├── get-docket.tool.test.ts
 │   │   ├── get-document-full-text.test.ts
 │   │   ├── get-document.tool.test.ts
+│   │   ├── input-aliases.test.ts
 │   │   ├── list-open-comments-window.test.ts
 │   │   ├── list-open-comments.tool.test.ts
 │   │   ├── list-public-inspection.tool.test.ts

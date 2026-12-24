@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.8.2](changelog/0.8.x/0.8.2.md) — 2026-12-23
+
+Monthly Federal Register facets recover dropped final months and accept empty period responses, agency lookup adds five acronyms and ranks rejection suggestions by specific words, and seven tools accept common input aliases.
+
 ## [0.8.1](changelog/0.8.x/0.8.1.md) — 2026-12-22
 
 Federal Register searches can count matches by category or period, and document lookups can retrieve provisional filings before publication.
