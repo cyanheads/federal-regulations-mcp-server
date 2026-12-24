@@ -881,7 +881,7 @@ describe('declared inputAliases across all 7 tools', () => {
     expect(params.get('filter[agencyId]')).toBe('EPA');
     expect(params.get('page[size]')).toBe('10');
     // Must not fetch Federal Register agency catalog.
-    expect(http.calls.some((c) => c.request.url.includes('federalregister.gov'))).toBe(false);
+    expect(http.calls.map((c) => new URL(c.request.url).hostname)).toEqual(['api.regulations.gov']);
     expect(combined.structuredContent).toMatchObject({
       totalCount: 1,
       dockets: [{ docketId: 'EPA-HQ-OW-2022-0114', agencyId: 'EPA' }],
