@@ -87,6 +87,7 @@ export const listOpenCommentsTool = tool('regulations_list_open_comments', {
         'Page number, default 1. Pages run over the whole open window in closing-date order; totalPages and nextPage in the response say how far it goes.',
       ),
   }),
+  inputAliases: { limit: 'per_page', agency: 'agencies', document_type: 'type' },
   output: z.object({
     asOf: z
       .string()

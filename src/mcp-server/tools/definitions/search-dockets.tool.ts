@@ -75,6 +75,7 @@ export const searchDocketsTool = tool('regulations_search_dockets', {
         'Page number (1–40, default 1). Regulations.gov serves 40 pages, so a search reaches 40 × per_page dockets (10,000 at per_page 250); totalPages and nextPage in the response say how far this one goes. Beyond that, narrow with agency_id, docket_type, or a more specific search_term.',
       ),
   }),
+  inputAliases: { limit: 'per_page', agency: 'agency_id', query: 'search_term' },
   output: z.object({
     dockets: z
       .array(

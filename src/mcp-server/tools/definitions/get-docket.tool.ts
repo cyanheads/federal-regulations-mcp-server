@@ -134,6 +134,7 @@ export const getDocketTool = tool('regulations_get_docket', {
         'Page number (1–40, default 1). Regulations.gov serves 40 pages, so a docket listing reaches 40 × per_page documents (10,000 at per_page 250); totalPages and nextPage in the response say how far this one goes. Beyond that, narrow with search_term or document_types.',
       ),
   }),
+  inputAliases: { limit: 'per_page', document_type: 'document_types', query: 'search_term' },
   output: z.object({
     mode: z
       .enum(['list', 'detail'])

@@ -191,6 +191,7 @@ export const findCommentsTool = tool('regulations_find_comments', {
         message: `page must be at most ${REGULATIONS_GOV_PAGE_CEILING}.`,
       },
     ),
+  inputAliases: { limit: 'per_page', query: 'search_term' },
   output: z.object({
     mode: z.enum(['list', 'detail']).describe('Which mode produced this result.'),
     // --- list mode ---

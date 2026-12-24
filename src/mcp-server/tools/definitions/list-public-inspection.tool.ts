@@ -76,6 +76,7 @@ export const listPublicInspectionTool = tool('regulations_list_public_inspection
         'Page number (at least 1, default 1). Pages run over the filtered daily list; totalPages and nextPage in the response say how far it goes.',
       ),
   }),
+  inputAliases: { limit: 'per_page', agency: 'agencies', document_type: 'type' },
   output: z.object({
     regularFilingsUpdatedAt: z
       .string()

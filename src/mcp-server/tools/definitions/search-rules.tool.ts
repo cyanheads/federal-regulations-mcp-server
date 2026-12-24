@@ -282,6 +282,7 @@ export const searchRulesTool = tool('regulations_search_rules', {
         'Page number (default 1). Outside citation lookups the last possible page is floor(10,000 / applied per_page), or 500 at the default size. Follow nextPage through totalPages. Narrow with published_after/published_before to reach later matches.',
       ),
   }),
+  inputAliases: { limit: 'per_page', agency: 'agencies', document_type: 'type' },
   output: z.object({
     facets: z
       .array(

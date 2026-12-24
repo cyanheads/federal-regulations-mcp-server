@@ -376,6 +376,7 @@ export const browseCfrTool = tool('regulations_browse_cfr', {
         `Rows per page — search results, nodes of a division- or part-filtered listing in structure mode, or versions (${bounds}).`,
     ),
   }),
+  inputAliases: { limit: 'per_page' },
   output: z.object({
     mode: z.enum(['structure', 'search', 'versions']).describe('Which mode produced this result.'),
     date: z
