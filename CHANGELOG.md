@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.9.0](changelog/0.9.x/0.9.0.md) — 2026-12-29 · ⚠️ Breaking
+
+Federal Register searches accept seven more agency acronyms and hyphenated names. Federal Register and eCFR rate limits now report retry delays in seconds.
+
 ## [0.8.2](changelog/0.8.x/0.8.2.md) — 2026-12-23
 
 Monthly Federal Register facets recover dropped final months and accept empty period responses, agency lookup adds five acronyms and ranks rejection suggestions by specific words, and seven tools accept common input aliases.

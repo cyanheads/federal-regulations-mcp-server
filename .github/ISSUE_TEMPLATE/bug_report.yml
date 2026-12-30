@@ -26,7 +26,7 @@ body:
       value: |
         | Server | mcp-ts-core | Runtime | Transport | OS |
         |---|---|---|---|---|
-        | 0.8.2 | 0.13.29 | Bun 1.5.0 | stdio | macOS |
+        | 0.9.0 | 0.13.29 | Bun 1.5.0 | stdio | macOS |
     validations:
       required: true
   - type: textarea
