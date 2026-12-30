@@ -1,6 +1,6 @@
 # federal-regulations-mcp-server - Directory Structure
 
-Generated on: 2026-12-24 01:59:45
+Generated on: 2026-12-30 06:40:52
 
 ```text
 federal-regulations-mcp-server/
@@ -144,7 +144,6 @@ federal-regulations-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -229,6 +228,7 @@ federal-regulations-mcp-server/
 │   │   ├── ecfr-structure-7-part-1955.json
 │   │   └── ecfr-title-3-2024-05-17.xml
 │   ├── helpers/
+│   │   ├── call-wire.ts
 │   │   ├── cpu-time.ts
 │   │   ├── handler-context.ts
 │   │   ├── markdown-text.ts

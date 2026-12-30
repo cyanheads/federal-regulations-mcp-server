@@ -216,9 +216,9 @@ Adding `REGULATIONS_GOV_API_KEY` (and any other env var) requires the matching e
 
 ## Tool Detail
 
-`src/services/printed-inputs.ts` checks normalized spellings against the original patterns before dispatch. Handlers normalize the arguments and record one `regulations.input.rewrites` increment per changed field, without logging its value. Schema repair may parse more than once. Decoded resource parameters use the same path. Cursor tokens and case-sensitive document subtypes pass through unchanged. When the switch is off, the original validation and outbound spelling apply. Local comparison still folds both strings, keeping the offsets of the source text.
+`src/services/printed-inputs.ts` checks normalized spellings against the original patterns before dispatch. Handlers normalize the arguments and record one `regulations.input.rewrites` increment per changed field, without logging its value. Schema repair may parse more than once. Decoded resource parameters use the same path. Cursor tokens and case-sensitive document subtypes pass through unchanged. Turning off `REGULATIONS_NORMALIZE_INPUTS` disables these printed-input rewrites. Framework repairs for blank optional inputs, padding and option case still apply. Local comparison still folds both strings, keeping the offsets of the source text.
 
-When agency resolution is enabled, exact slug, name and acronym matches take priority. A unique normalized name can also match after removing country or article prefixes, expanding `&` to `and`, or reordering “Department of Energy” to “Energy Department”. Ambiguous names never pick an arbitrary agency. Unknown document filters pass through so a new slug can work before the catalog refreshes.
+When agency resolution is enabled, exact slug, name and acronym matches take priority. A unique normalized name can also match after removing country or article prefixes, expanding `&` to `and`, or reading “Department of Energy” and “department-of-energy” as “Energy Department”. Ambiguous names never pick an arbitrary agency. Unknown document filters pass through so a new slug can work before the catalog refreshes.
 
 ### The paging contract
 
@@ -342,7 +342,7 @@ page: z.number().int().min(1).optional().default(1)
 
 **Subsequent action.** Search, citation lookups and document detail request `disposition_notes`, `corrections` and `correction_of` directly, with no follow-up fetch. Both output formats preserve multiline notes and links. A missing note leaves status unknown. An empty `corrections` list differs from an unavailable list (`null`). The link retains its URL even when no document number can be established.
 
-**Order.** `order` resolves before the request: an explicit value is sent as given; omitted, it is `relevance` when `query` is set and `newest` otherwise, and the resolved value is always sent. Measured live: on "PFAS drinking water" (type RULE, 38 matches) the PFAS National Primary Drinking Water Regulation (2024-07773) ranks 1st under `relevance`, 13th under `newest`, 26th under `oldest`; `relevance` without `conditions[term]` returns 200 in newest order; an unrecognized `order` returns 200 and is silently ignored, so the enum is the only guard.
+**Order.** Ordinary searches send the canonical `order` value. An omitted or empty selection uses `relevance` when `query` is set and `newest` otherwise. Explicit `relevance` without a term returns newest first. The Federal Register silently ignores an unknown order, so the server validates it before sending. In a search for “PFAS drinking water” filtered to rules on 2026-12-29, the PFAS National Primary Drinking Water Regulation (2024-07773) ranked first by relevance, 14th by newest and 26th by oldest among 39 matches.
 
 **Errors:**
 | Reason | Code | When | Recovery |
@@ -779,7 +779,7 @@ search_term: z.string().trim().min(1)
 agency_id: z.string().optional()
   .describe('Regulations.gov agency acronym (e.g. "FDA", "EPA"), uppercased before sending; blank values are treated as absent. Unknown acronyms return 0 dockets rather than an error.'),
 docket_type: z.enum(['Rulemaking', 'Nonrulemaking']).optional()
-  .describe('Exact-case docket type filter: "Rulemaking" (proposed/final rules) or "Nonrulemaking" (citizen petitions, notices, guidance). Omit for both.'),
+  .describe('Filter by "Rulemaking" (proposed/final rules) or "Nonrulemaking" (citizen petitions, notices, guidance). Case and surrounding spaces are normalized. Omit or send "" for both.'),
 per_page: perPageInput(PER_PAGE, (bounds) => `Dockets per page (${bounds}). Regulations.gov requires a minimum page size of 5.`),
 page: z.number().int().min(1).max(40).optional().default(1)
   .describe('Page number (1–40, default 1). Regulations.gov serves 40 pages (up to 10,000 dockets at per_page 250).'),
@@ -1266,7 +1266,7 @@ Each step is independently testable; steps 2–4 ship a working keyless server b
 
 **Agencies are `{ name, slug }`, read from raw `agencies[]`.** The `agencies` filter takes slugs, so a result that carried only names handed callers a value the filter rejects. `agency_names` is not index-aligned with `agencies[]` (it repeats parent departments), so slugs are never zipped against it; `name` falls back to `raw_name`, and `slug` is null for the ~1% of entries the FR carries by raw name alone.
 
-**Agency resolution is optional and bounded.** With `REGULATIONS_RESOLVE_AGENCIES=true`, the service resolves case-insensitive slugs, exact names, acronyms (including five fallback acronyms — `FinCEN`, `NEH`, `IMLS`, `ACL`, and `BFS` — seeded only when the target slug is present in the loaded catalog and the catalog does not already claim that acronym, preserving `TD` → `financial-crimes-enforcement-network`), and unique normalized official names against `/agencies.json`. A shared acronym selects its sole parentless agency; otherwise `invalid_filter` lists candidate slugs. Rejected values suggest only the catalog agencies that maximize shared non-generic words per unresolved value independently (ties broken by total shared non-function words, punctuation stripped, deduplicated alphabetically, and omitted when only generic words match), joined after a single period. Successful catalogs are cached for 24 hours, and a cold lookup has a two-second deadline within the request budget. Published-document queries pass unrecognized values through to the Federal Register. Public inspection filters locally, so it rejects unknown values with a healthy catalog and discloses direct-only matching when the catalog is unavailable. Disabling resolution skips the lookup. Rewrites appear in the tool notice, log, and counter. Cancellation and exhausted request budgets propagate. Other filter rejections come from the FR's authoritative 400 field report; calendar-invalid dates fail schema validation before a request.
+**Agency resolution is optional and bounded.** With `REGULATIONS_RESOLVE_AGENCIES=true`, the service resolves case-insensitive slugs, exact names, acronyms (including fallback acronyms — `FinCEN`, `NEH`, `IMLS`, `ACL`, `BFS`, `CBP`, `USPTO`, `USITC`, `OSMRE`, `EXIM`, `CNCS`, and `BEA` — seeded only when the target slug is present in the loaded catalog and the catalog does not already claim that acronym, preserving `TD` → `financial-crimes-enforcement-network`), and unique normalized official names against `/agencies.json`. A shared acronym selects its sole parentless agency; otherwise `invalid_filter` lists candidate slugs. Rejected values suggest names and slugs for the catalog agencies that maximize shared non-generic words per unresolved value independently (ties broken by total shared non-function words, punctuation stripped, deduplicated alphabetically, and omitted when only generic words match), joined after a single period. Successful catalogs are cached for 24 hours, and a cold lookup has a two-second deadline within the request budget. Published-document queries pass unrecognized values through to the Federal Register. Public inspection filters locally, so it rejects unknown values with a healthy catalog and discloses direct-only matching when the catalog is unavailable. Disabling resolution skips the lookup. Rewrites appear in the tool notice, log, and counter. Cancellation and exhausted request budgets propagate. Other filter rejections come from the FR's authoritative 400 field report; calendar-invalid dates fail schema validation before a request.
 
 **Search order defaults on `query`.** Always sending `newest` ranked the defining rule for a topical query behind recent incidental mentions; `relevance` is the default with a query and `newest` without, and the resolved value is sent explicitly so behavior does not ride an undocumented upstream default.
 
@@ -1292,7 +1292,20 @@ Each step is independently testable; steps 2–4 ship a working keyless server b
 
 **Docket-reference cover lines count as attachment-only stubs.** `isStubBody` recognizes `"See attached file regarding Docket ID: <id>"` (with optional `"; <title>"` matching `NAME_OR_TITLE`) alongside empty bodies and submitter-introduction cover notes so `attachmentOnly: true` triggers reliably without swallowing substantive inline prose.
 
-**Tool input aliases use framework pre-validation without changing `tools/list`.** Seven tools declare `inputAliases` so common sibling parameter names resolve before schema validation without altering any advertised Zod schema: `regulations_search_rules`, `regulations_list_open_comments`, and `regulations_list_public_inspection` map `{ limit: 'per_page', agency: 'agencies', document_type: 'type' }`; `regulations_search_dockets` maps `{ limit: 'per_page', agency: 'agency_id', query: 'search_term' }`; `regulations_get_docket` maps `{ limit: 'per_page', document_type: 'document_types', query: 'search_term' }`; `regulations_find_comments` maps `{ limit: 'per_page', query: 'search_term' }`; and `regulations_browse_cfr` maps `{ limit: 'per_page' }`. Framework `parseToolArguments` handles lone non-blank comma/newline-free string-to-array wrapping (`string_as_array`) and alias-plus-canonical collision rejection automatically. Values are not converted across source vocabularies, `presidential_document_type` stays separate from `document_type`, `per_page` floors/caps and `REGULATIONS_CLAMP_LIMITS` apply to `limit` unchanged, and `limit` stays rejected on `regulations_get_document` and `regulations_get_cfr_section` (`max_chars`).
+**Tool input aliases.** Framework pre-validation resolves these names before validation. Only canonical names appear in `tools/list`.
+
+| Tool | Accepted aliases |
+|---|---|
+| `regulations_search_rules`, `regulations_list_open_comments`, `regulations_list_public_inspection` | `limit` → `per_page`, `agency` → `agencies`, `document_type` → `type` |
+| `regulations_search_dockets` | `limit` → `per_page`, `agency` → `agency_id`, `query` → `search_term` |
+| `regulations_get_docket` | `limit` → `per_page`, `document_type` → `document_types`, `query` → `search_term` |
+| `regulations_find_comments` | `limit` → `per_page`, `query` → `search_term` |
+| `regulations_browse_cfr` | `limit` → `per_page`, `as_of` or `as_of_date` → `date` |
+| `regulations_get_cfr_section` | `as_of` or `as_of_date` → `date` |
+
+Send only one spelling of a field. Public inspection takes a filing day, so it has no snapshot aliases. The CFR aliases leave version history’s `changed_since` independent. The same floors, caps and `REGULATIONS_CLAMP_LIMITS` rules apply to `limit` and `per_page`. Neither `regulations_get_document` nor `regulations_get_cfr_section` accepts `limit` for `max_chars`.
+
+`parseToolArguments` can wrap a lone nonblank string without commas or newlines as a one-item array. Each source keeps its own document types. A presidential subtype still belongs in `presidential_document_type`. For the optional `order` and `docket_type` selections, an empty string means omission. A unique option match tolerates case and surrounding spaces. Whitespace alone and unsupported options still fail.
 
 ---
 

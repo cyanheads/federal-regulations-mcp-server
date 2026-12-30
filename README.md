@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.8.2-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/federal-regulations-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/federal-regulations-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/federal-regulations-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.8.2-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/federal-regulations-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/federal-regulations-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/federal-regulations-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -62,7 +62,8 @@ By default, you can paste printed punctuation in identifiers, dates and search t
 ### `regulations_search_rules` <sub>tool</sub>
 
 - Optional full-text `query`, filtered by `type` (`PRORULE` / `RULE` / `NOTICE` / `PRESDOCU`), `agencies` (Federal Register slugs, exact catalog names, or acronyms such as `EPA`), `published_after` / `published_before`, `cfr_title` + `cfr_part` (a part number or range such as `140-143`; `cfr_part` needs `cfr_title`, else `title_required_for_part`), `docket_id` (a docket number as the Federal Register prints it), `rin`, `significant` (the Federal Register's EO 12866 flag: `true` and `false` each match only documents with a determination), and `effective_after` / `effective_before`, all combined
-- Agency matches are case-insensitive and accept official names such as `Department of Energy`. A shared acronym resolves to its sole top-level agency when one exists (`DOE` → `energy-department`); otherwise `invalid_filter` lists candidate slugs. Rewrites appear in `notice`. `REGULATIONS_RESOLVE_AGENCIES=false` restores slug-only behavior; if the agency catalog is unavailable, the original filters go to the Federal Register
+- Agency matches are case-insensitive. `Department of Energy` and `department-of-energy` both resolve to `energy-department`. Common acronyms such as `CBP` and `USPTO` work alongside catalog abbreviations. A shared acronym resolves to its sole top-level agency when one exists (`DOE` → `energy-department`). Otherwise `invalid_filter` lists candidate slugs. Rewrites appear in `notice`. `REGULATIONS_RESOLVE_AGENCIES=false` restores slug-only behavior. If the agency catalog is unavailable, the original filters go to the Federal Register
+- For ordinary searches, omit `order` or send `""` to get `relevance` with a query and `newest` without one. Use `oldest` to read in publication order
 - Presidential documents narrow by `executive_order_number` (bare digits, `14192`), `presidential_document_type` (`executive_order`, `proclamation`, `memorandum`, `determination`, `notice`, `presidential_order`, `other`), `president` (a slug such as `donald-trump`), and a `signed_after` / `signed_before` window, which differs from the publication window because signing precedes publication. These filters beside a `type` that leaves out `PRESDOCU`, or `significant` beside them or beside `type` of `PRESDOCU` alone, fail with `type_conflict`
 - `citation` (`"89 FR 49102"`) with `citation_date` (the date its source note prints beside it) returns the documents printed on that page, in page order, volume 59 (1994) onward, narrowed by any other filter. A cite missing its date, or combined with the publication date window, fails with `citation_incomplete`; a volume before 59 or a date from another year fails with `citation_out_of_range`. When no document spans the page, the notice gives that day's page range
 - `facet` returns counts by `agency`, `type`, `topic`, `monthly`, `quarterly` or `yearly`. Read `facets` for the buckets and `totalCount` for the document count. Categories can overlap or omit documents. Periods omit zeroes. This mode ignores paging and ordering, leaves `results` empty and returns `totalPages: 0`. Combining it with `citation` fails with `facet_with_citation`
@@ -85,6 +86,7 @@ By default, you can paste printed punctuation in identifiers, dates and search t
 
 ### `regulations_browse_cfr` <sub>tool</sub>
 
+- Both CFR tools accept `as_of` or `as_of_date` in place of `date`. Send one spelling only. Versions mode ignores the snapshot date and filters by `changed_since` on the issue date
 - `mode: "structure"` lists the 50 titles at the current index date. If you requested a different date, a notice gives the index date. Supply `title` for the top-level divisions at a particular `date`
 - With `title`, filter by `subtitle`, `chapter` or `subchapter` to list parts and appendices outside parts in document order, with enclosing division labels. A division filter without `title` or alongside `part` fails with `invalid_division_scope`. With `title` and `part`, list sections and appendices within the part, with `subpart` and `subjectGroup`
 - `mode: "search"` requires a full-text `query`. Narrow by `title`, `part` (requires `title`) or `date`. Search, versions and division or part listings accept `per_page` from 1, default 20, capped at 2,000. Title and top-level division lists return whole. To resume a walk previously clamped at 50, pass `per_page: 50`
@@ -105,7 +107,7 @@ By default, you can paste printed punctuation in identifiers, dates and search t
 
 ### `regulations_search_dockets` <sub>tool</sub> · key required
 
-- Required full-text `search_term`, optionally narrowed by `agency_id` (Regulations.gov acronym such as `"FDA"` or `"EPA"`, uppercased; unknown acronyms return 0 dockets) and `docket_type` (`"Rulemaking"` or `"Nonrulemaking"`); `per_page` from 5 (default 25; above 250 serves 250 with a notice), `page` 1–40
+- Required full-text `search_term`, optionally narrowed by `agency_id` (Regulations.gov acronym such as `"FDA"` or `"EPA"`, uppercased; unknown acronyms return 0 dockets) and `docket_type` (`"Rulemaking"` or `"Nonrulemaking"`, omit or send `""` for both). `per_page` from 5 (default 25; above 250 serves 250 with a notice), `page` 1–40
 - Returns `dockets[]` (`docketId`, `title`, `docketType`, `agencyId`, `lastModifiedDate`, and `highlightedContent` when a matching passage is available) in Regulations.gov relevance order, discovering citizen petitions and nonrulemaking dockets that never publish in the Federal Register alongside rulemaking dockets. `docketId` chains into `regulations_get_docket` and `regulations_find_comments`
 - `totalPages` and `nextPage` page the results; `truncated` marks sets larger than the 40 pages Regulations.gov serves reach (40 × `per_page`, 10,000 at 250). Fails with `auth_required`, `rate_limited`, or `upstream_unavailable`
 
@@ -245,7 +247,7 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 
 ### Local development
 
-Requires Bun v1.4.4 or higher (or Node.js v24+).
+Requires [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 
 ```sh
 git clone https://github.com/cyanheads/federal-regulations-mcp-server.git
