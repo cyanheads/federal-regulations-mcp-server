@@ -48,6 +48,34 @@ let service: InstanceType<typeof FederalRegisterService>;
 /** The open-comment window of proposed rules. */
 const openParams = { types: ['PRORULE'] } as const;
 
+/** A cold filtered search reads the agency catalog before requesting documents. */
+function mockAgencyLookup() {
+  fetchMock.mockResolvedValueOnce(
+    jsonResponse([
+      {
+        name: 'Environmental Protection Agency',
+        slug: 'environmental-protection-agency',
+        short_name: 'EPA',
+        parent_id: null,
+      },
+      {
+        name: 'Transportation Department',
+        slug: 'transportation-department',
+        short_name: 'DOT',
+        parent_id: null,
+      },
+    ]),
+  );
+}
+
+function documentRequestAfterLookup() {
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(new URL(fetchMock.mock.calls[0]![0]).pathname).toBe('/api/v1/agencies.json');
+  const url = new URL(fetchMock.mock.calls[1]![0]);
+  expect(url.pathname).toBe('/api/v1/documents.json');
+  return url;
+}
+
 /**
  * The Regulations.gov handles as the Federal Register served them for
  * 2026-16314 on 2026-09-25: the printed docket number is the IRS's own, the
@@ -477,6 +505,7 @@ describe('FederalRegisterService', () => {
   });
 
   it('builds the search request from every filter it is given', async () => {
+    mockAgencyLookup();
     fetchMock.mockResolvedValueOnce(jsonResponse({ count: 0, results: [] }));
     const ctx = createMockContext();
     await service.search(
@@ -493,8 +522,7 @@ describe('FederalRegisterService', () => {
       ctx,
     );
 
-    const url = new URL(fetchMock.mock.calls[0]![0] as string);
-    expect(url.pathname).toBe('/api/v1/documents.json');
+    const url = documentRequestAfterLookup();
     expect(url.searchParams.get('conditions[term]')).toBe('ozone');
     expect(url.searchParams.getAll('conditions[type][]')).toEqual(['PRORULE', 'RULE']);
     expect(url.searchParams.getAll('conditions[agencies][]')).toEqual([
@@ -844,6 +872,7 @@ describe('FederalRegisterService', () => {
     });
 
     it('resolves a page to the documents printed on it, in one request for that day', async () => {
+      mockAgencyLookup();
       // 2001-01-22: page 6451 is shared by 01-1234 (6449–6451) and 01-1586 (6451–6452).
       fetchMock.mockResolvedValueOnce(
         jsonResponse({
@@ -862,8 +891,7 @@ describe('FederalRegisterService', () => {
         createMockContext(),
       );
 
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      const url = new URL(fetchMock.mock.calls[0]![0] as string);
+      const url = documentRequestAfterLookup();
       expect(url.searchParams.get('conditions[publication_date][is]')).toBe('2001-01-22');
       expect(url.searchParams.getAll('conditions[agencies][]')).toEqual(['x-agency']);
       expect(url.searchParams.get('conditions[regulation_id_number]')).toBe('2040-AG18');
@@ -947,6 +975,7 @@ describe('FederalRegisterService', () => {
   });
 
   it('builds the open-comment request over the whole window of every requested type', async () => {
+    mockAgencyLookup();
     fetchMock.mockResolvedValueOnce(jsonResponse({ count: 0, results: [] }));
     const ctx = createMockContext();
     await service.listOpenComments(
@@ -960,8 +989,7 @@ describe('FederalRegisterService', () => {
       ctx,
     );
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const url = new URL(fetchMock.mock.calls[0]![0] as string);
+    const url = documentRequestAfterLookup();
     expect(url.searchParams.get('conditions[term]')).toBe('water');
     expect(url.searchParams.getAll('conditions[type][]')).toEqual(['PRORULE', 'RULE', 'NOTICE']);
     expect(url.searchParams.getAll('conditions[agencies][]')).toEqual([

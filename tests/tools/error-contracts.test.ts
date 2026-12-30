@@ -1218,9 +1218,11 @@ describe('invalid_filter reaches the caller', () => {
         await runToolContract(searchRulesTool, { agencies: ['Bureau of Land Management'] }),
       );
       expect(single.error.message).toBe(
-        'The Federal Register rejected the request — `agencies`: invalid value. Related agencies: Land Management Bureau.',
+        'The Federal Register rejected the request — `agencies`: invalid value. Related agencies: Land Management Bureau (land-management-bureau).',
       );
-      expect(single.text).toContain('invalid value. Related agencies: Land Management Bureau.');
+      expect(single.text).toContain(
+        'invalid value. Related agencies: Land Management Bureau (land-management-bureau).',
+      );
 
       // Combined rejection ending with a period does not emit "..".
       serveRejection({
@@ -1234,7 +1236,7 @@ describe('invalid_filter reaches the caller', () => {
         }),
       );
       expect(combined.error.message).toBe(
-        'The Federal Register rejected the request — `agencies`: invalid value; `published_after`: Publication Date is not a valid date. Related agencies: Land Management Bureau.',
+        'The Federal Register rejected the request — `agencies`: invalid value; `published_after`: Publication Date is not a valid date. Related agencies: Land Management Bureau (land-management-bureau).',
       );
       expect(combined.error.message).not.toContain('..');
 
@@ -1524,7 +1526,20 @@ describe('auth_required reaches the caller', () => {
   });
 });
 
-describe('rate_limited reaches the caller', () => {
+describe('HTTP 429 reaches the caller', () => {
+  for (const { tool, input } of [
+    { tool: searchRulesTool, input: { query: 'ozone' } },
+    { tool: browseCfrTool, input: { mode: 'structure' as const, title: 40 } },
+  ]) {
+    it(`${tool.name} reports the wait in whole seconds on both surfaces`, async () => {
+      serveEverything(() => new Response(null, { status: 429, headers: { 'retry-after': '120' } }));
+      const { error, text } = surfaces(await runToolContract(tool, input));
+      expect(error.code).toBe(-32003);
+      expect(error.data?.retryAfter).toBe(120);
+      expect(text).toContain('retry after 120 s');
+    });
+  }
+
   /** The shape api.data.gov answers with once the hourly per-key limit is spent. */
   function overLimit(headers: Record<string, string> = {}): Response {
     return Response.json(

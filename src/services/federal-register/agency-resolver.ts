@@ -1,17 +1,21 @@
 /** @fileoverview Optional name and acronym resolution against the Federal Register agency catalog. */
 
 import { type Context, z } from '@cyanheads/mcp-ts-core';
-import { timeout, validationError } from '@cyanheads/mcp-ts-core/errors';
+import {
+  JsonRpcErrorCode,
+  McpError,
+  timeout,
+  validationError,
+} from '@cyanheads/mcp-ts-core/errors';
+import { fetchWithTimeout } from '@cyanheads/mcp-ts-core/utils';
 import { requestBudget } from '../request-budget.js';
 
 const CATALOG_TTL_MS = 24 * 60 * 60 * 1_000;
 const LOOKUP_TIMEOUT_MS = 2_000;
 
 /**
- * Fallback acronyms for active Federal Register agencies that lack a catalog
- * `short_name` or carry only a parent code (`"TD"`). Seeded only when the
- * target slug exists in the loaded catalog and the catalog does not already
- * map the acronym.
+ * Common acronyms missing from the Federal Register's `short_name` field.
+ * Seeded only for existing slugs when the catalog has no such acronym.
  */
 const FALLBACK_ACRONYMS: ReadonlyArray<readonly [acronym: string, slug: string]> = [
   ['fincen', 'financial-crimes-enforcement-network'],
@@ -19,6 +23,13 @@ const FALLBACK_ACRONYMS: ReadonlyArray<readonly [acronym: string, slug: string]>
   ['imls', 'institute-of-museum-and-library-services'],
   ['acl', 'community-living-administration'],
   ['bfs', 'bureau-of-the-fiscal-service'],
+  ['usitc', 'international-trade-commission'],
+  ['cbp', 'u-s-customs-and-border-protection'],
+  ['uspto', 'patent-and-trademark-office'],
+  ['osmre', 'surface-mining-reclamation-and-enforcement-office'],
+  ['exim', 'export-import-bank'],
+  ['cncs', 'corporation-for-national-and-community-service'],
+  ['bea', 'economic-analysis-bureau'],
 ];
 
 const FUNCTION_WORDS = new Set([
@@ -103,16 +114,21 @@ interface Catalog {
   byName: Map<string, Agency>;
   byNormalized: Map<string, Agency | null>;
   bySlug: Map<string, Agency>;
-  searchable: Array<{ name: string; tokens: Set<string> }>;
+  searchable: Array<{ agency: Agency; tokens: Set<string> }>;
 }
 
 function normalizedName(name: string): string {
-  const words = name.toLowerCase().trim().replaceAll('&', ' and ').split(/\s+/);
+  const words = name
+    .toLowerCase()
+    .replaceAll('&', ' and ')
+    .trim()
+    .split(/[\s-]+/);
   let start = 0;
   while (start < words.length) {
     const word = words[start];
     if (word === 'the' || word === 'us' || word === 'u.s.') start++;
     else if (word === 'united' && words[start + 1] === 'states') start += 2;
+    else if (word === 'u' && words[start + 1] === 's') start += 2;
     else break;
   }
   if (words[start] === 'department' && words[start + 1] === 'of') {
@@ -134,7 +150,7 @@ function suggestionTokens(text: string): Set<string> {
 }
 
 function suggest(values: string[], catalog: Catalog): string {
-  const matched = new Set<string>();
+  const matched = new Set<Agency>();
   for (const value of values) {
     const specificTokens: string[] = [];
     const genericTokens: string[] = [];
@@ -144,29 +160,31 @@ function suggest(values: string[], catalog: Catalog): string {
     if (!specificTokens.length) continue;
     let bestSpecific = 0;
     let bestTotal = 0;
-    let best: string[] = [];
-    for (const agency of catalog.searchable) {
+    let best: Agency[] = [];
+    for (const { agency, tokens } of catalog.searchable) {
       let specific = 0;
       for (const token of specificTokens) {
-        if (agency.tokens.has(token)) specific++;
+        if (tokens.has(token)) specific++;
       }
       if (specific === 0 || specific < bestSpecific) continue;
       let total = specific;
       for (const token of genericTokens) {
-        if (agency.tokens.has(token)) total++;
+        if (tokens.has(token)) total++;
       }
       if (specific > bestSpecific || total > bestTotal) {
         bestSpecific = specific;
         bestTotal = total;
-        best = [agency.name];
+        best = [agency];
       } else if (total === bestTotal) {
-        best.push(agency.name);
+        best.push(agency);
       }
     }
-    for (const name of best) matched.add(name);
+    for (const agency of best) matched.add(agency);
   }
   if (!matched.size) return '';
-  const names = [...matched].sort((a, b) => a.localeCompare(b, 'en'));
+  const names = [...matched]
+    .sort((a, b) => a.name.localeCompare(b.name, 'en'))
+    .map(({ name, slug }) => `${name} (${slug})`);
   return ` Related agencies: ${names.join(', ')}.`;
 }
 
@@ -192,7 +210,7 @@ function indexCatalog(agencies: Agency[]): Catalog {
     if (agency) byAcronym.set(key, [agency]);
   }
   const searchable = [...bySlug.values()].map((agency) => ({
-    name: agency.name,
+    agency,
     tokens: suggestionTokens(agency.name),
   }));
   return { bySlug, byName, byAcronym, byNormalized, searchable };
@@ -265,28 +283,29 @@ export class AgencyResolver {
     const cached = this.cached;
     if (cached && Date.now() < cached.expiresAt) return cached.catalog;
 
-    const lookup = new AbortController();
-    const timer = setTimeout(
-      () => lookup.abort(new DOMException('Agency catalog lookup timed out.', 'TimeoutError')),
-      budget.attemptMs(LOOKUP_TIMEOUT_MS),
-    );
-    const signal = AbortSignal.any([budget.signal, lookup.signal]);
     let raw: unknown;
     try {
-      const response = await fetch(this.url, { signal });
-      if (response.ok) raw = await response.json();
-      else await response.body?.cancel();
+      const response = await fetchWithTimeout(this.url, budget.attemptMs(LOOKUP_TIMEOUT_MS), ctx, {
+        signal: budget.signal,
+      });
+      raw = await response.json();
     } catch (error) {
       checkRequest();
-      if (error instanceof Error && error.name === 'AbortError' && !signal.aborted) throw error;
-      if (!signal.aborted && !(error instanceof TypeError || error instanceof SyntaxError))
-        throw error;
-      return undefined;
-    } finally {
-      clearTimeout(timer);
+      if (error instanceof SyntaxError || error instanceof TypeError) return undefined;
+      if (!(error instanceof McpError)) throw error;
+      if (error.cause instanceof Error && error.cause.name === 'AbortError') throw error.cause;
+      // Only the configured catalog URL and its redirects are validated here.
+      if (
+        error.code === JsonRpcErrorCode.ValidationError ||
+        error.code === JsonRpcErrorCode.Timeout ||
+        error.code === JsonRpcErrorCode.ServiceUnavailable ||
+        typeof error.data?.status === 'number'
+      ) {
+        return undefined;
+      }
+      throw error;
     }
     checkRequest();
-    if (signal.aborted) return undefined;
     const parsed = agencyCatalog.safeParse(raw);
     if (!parsed.success) return undefined;
     const catalog = indexCatalog(parsed.data);

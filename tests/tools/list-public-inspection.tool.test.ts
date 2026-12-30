@@ -534,12 +534,12 @@ describe('listPublicInspectionTool', () => {
     expect(marine.structuredContent).toMatchObject({
       error: {
         message:
-          'Unknown Federal Register agency "National Marine Fisheries Service". Related agencies: Marine Mammal Commission, Marine Minerals Administration.',
+          'Unknown Federal Register agency "National Marine Fisheries Service". Related agencies: Marine Mammal Commission (marine-mammal-commission), Marine Minerals Administration (marine-minerals-administration).',
         data: { reason: 'invalid_filter' },
       },
     });
     expect(contentText(marine)).toContain(
-      'Related agencies: Marine Mammal Commission, Marine Minerals Administration.',
+      'Related agencies: Marine Mammal Commission (marine-mammal-commission), Marine Minerals Administration (marine-minerals-administration).',
     );
     expect(contentText(marine)).not.toContain('Agricultural Marketing Service');
     expect(contentText(marine)).not.toContain('..');

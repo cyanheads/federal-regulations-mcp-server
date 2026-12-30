@@ -1,5 +1,8 @@
 /** @fileoverview Federal Register agency resolution at its upstream boundary. */
 
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { gzipSync } from 'node:zlib';
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgencyResolver } from '@/services/federal-register/agency-resolver.js';
@@ -21,12 +24,44 @@ const catalog = [
 
 const resolver = () => new AgencyResolver('https://example.gov/agencies.json');
 
+function stubCatalog(records: readonly object[]) {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(records)));
+}
+
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 describe('Federal Register agency resolver', () => {
+  it('keeps literal hyphens and gives exact slugs priority over department word order', async () => {
+    stubCatalog([
+      ...catalog,
+      {
+        slug: 'department-of-energy',
+        name: 'Other Department',
+        short_name: null,
+        parent_id: null,
+      },
+      {
+        slug: 'export-import-bank',
+        name: 'Export-Import Bank',
+        short_name: null,
+        parent_id: null,
+      },
+    ]);
+    const result = await resolver().resolve(
+      ['department-of-energy', 'Export-Import Bank', 'The U.S. Export-Import Bank'],
+      createMockContext(),
+    );
+    expect(result.agencies).toEqual([
+      'department-of-energy',
+      'export-import-bank',
+      'export-import-bank',
+    ]);
+    expect(result.rewrites).toHaveLength(2);
+  });
+
   it('walks nested and overlapping branches once without expanding published searches', async () => {
     const fetch = vi.fn().mockImplementation(() =>
       Response.json([
@@ -75,7 +110,7 @@ describe('Federal Register agency resolver', () => {
   });
 
   it('leaves hierarchy coverage unknown if a reachable agency lacks a child list', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(catalog)));
+    stubCatalog(catalog);
     await expect(
       resolver().resolveForInspection(['DOE'], createMockContext()),
     ).resolves.toBeUndefined();
@@ -119,7 +154,7 @@ describe('Federal Register agency resolver', () => {
         parent_id: 497,
       },
     ];
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(richCatalog)));
+    stubCatalog(richCatalog);
     const result = await resolver().resolve(
       [
         'environmental-protection-agency',
@@ -157,7 +192,7 @@ describe('Federal Register agency resolver', () => {
   });
 
   it('rejects an ambiguous acronym with its sorted candidate slugs', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(catalog)));
+    stubCatalog(catalog);
     await expect(resolver().resolve(['FS'], createMockContext())).rejects.toMatchObject({
       message: expect.stringContaining('fiscal-service, forest-service'),
       data: { reason: 'invalid_filter', parameters: ['agencies'] },
@@ -205,6 +240,88 @@ describe('Federal Register agency resolver', () => {
       'energy-department',
     ]);
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('never caches a catalog when decompression fails even if the JSON is intact', async () => {
+    const body = gzipSync(JSON.stringify(catalog));
+    /**
+     * Bun 1.5 needs strict decoding for a missing footer. Node accepts a missing
+     * footer but rejects a corrupt checksum through its native fetch decoder.
+     */
+    const damaged = Buffer.from(body);
+    damaged.writeUInt32LE(0, damaged.length - 8);
+    const invalid = process.versions.bun ? body.subarray(0, -4) : damaged;
+    let calls = 0;
+    const server = createServer((_request, response) => {
+      response.setHeader('Content-Encoding', 'gzip');
+      response.end(++calls === 1 ? invalid : body);
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
+      const agencies = new AgencyResolver(`http://127.0.0.1:${address.port}/agencies.json`);
+      expect((await agencies.resolve(['DOE'], createMockContext())).agencies).toEqual(['DOE']);
+      expect((await agencies.resolve(['DOE'], createMockContext())).agencies).toEqual([
+        'energy-department',
+      ]);
+      expect(calls).toBe(2);
+    } finally {
+      server.close();
+      server.closeAllConnections();
+    }
+  });
+
+  it('falls back when the catalog redirects in a loop', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Response.redirect('https://example.gov/agencies.json')),
+    );
+    await expect(resolver().resolve(['CBP'], createMockContext())).resolves.toEqual({
+      agencies: ['CBP'],
+      rewrites: [],
+    });
+  });
+
+  it('propagates a pre-lookup cancellation before sending any request', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const reason = new DOMException('cancelled', 'AbortError');
+    const ctx = createMockContext({ signal: AbortSignal.abort(reason) });
+    await expect(resolver().resolve(['CBP'], ctx)).rejects.toBe(reason);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['drop', 'timeout', 'cancel'])('handles %s after catalog headers', async (failure) => {
+    vi.useFakeTimers();
+    const caller = new AbortController();
+    const fetch = vi.fn(
+      (_url, { signal }: RequestInit) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              signal?.addEventListener('abort', () => controller.error(signal.reason), {
+                once: true,
+              });
+              controller.enqueue(new TextEncoder().encode('['));
+              if (failure === 'drop') controller.error(new TypeError('connection lost'));
+            },
+          }),
+        ),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const ctx = createMockContext({ signal: caller.signal });
+    const pending = resolver().resolveForInspection(['CBP'], ctx);
+    await vi.advanceTimersByTimeAsync(0);
+    if (failure === 'cancel') {
+      caller.abort();
+      await expect(pending).rejects.toBe(caller.signal.reason);
+    } else {
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(pending).resolves.toBeUndefined();
+    }
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it('keeps caller cancellation local to that cold lookup', async () => {
@@ -266,7 +383,107 @@ describe('Federal Register agency resolver', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  describe('fallback acronyms (#123)', () => {
+  it('resolves unique hyphenated names with prefixes, articles, and mixed separators', async () => {
+    const extra = [
+      {
+        slug: 'health-and-human-services-department',
+        name: 'Health and Human Services Department',
+      },
+      {
+        slug: 'housing-and-urban-development-department',
+        name: 'Housing and Urban Development Department',
+      },
+      { slug: 'inter-american-foundation', name: 'Inter-American Foundation' },
+    ];
+    stubCatalog([
+      ...catalog,
+      ...extra.map((entry) => ({ ...entry, parent_id: null, short_name: null })),
+    ]);
+    const result = await resolver().resolve(
+      [
+        'department-of-energy',
+        'The-U.S.-Department-of-the-Energy',
+        'US Department-of-Health-&-Human-Services',
+        'United-States-Department-of-Housing-and-Urban-Development',
+        'u-s-department-of-energy',
+        'the-Inter-American-Foundation',
+        'department-of-unknown',
+      ],
+      createMockContext(),
+    );
+    expect(result.agencies).toEqual([
+      'energy-department',
+      'energy-department',
+      'health-and-human-services-department',
+      'housing-and-urban-development-department',
+      'energy-department',
+      'inter-american-foundation',
+      'department-of-unknown',
+    ]);
+    expect(result.rewrites).toHaveLength(6);
+  });
+
+  it('keeps competing name variants unresolved while accepting their exact spellings', async () => {
+    stubCatalog([
+      { name: 'Trade-Policy Council', slug: 'first', short_name: null, parent_id: null },
+      { name: 'Trade Policy Council', slug: 'second', short_name: null, parent_id: null },
+    ]);
+    const result = await resolver().resolve(
+      ['Trade-Policy Council', 'Trade Policy Council', 'the-trade-policy-council'],
+      createMockContext(),
+    );
+    expect(result.agencies).toEqual(['first', 'second', 'the-trade-policy-council']);
+  });
+
+  describe('fallback acronyms (#123, #125)', () => {
+    it('accepts alternate abbreviations without replacing the published codes', async () => {
+      const entries = [
+        ['UsItC', 'ITC', 'international-trade-commission'],
+        ['cbp', 'USCBP', 'u-s-customs-and-border-protection'],
+        ['USPTO', 'PTO', 'patent-and-trademark-office'],
+        ['osmre', 'OSM', 'surface-mining-reclamation-and-enforcement-office'],
+        ['ExIm', 'EIB/USEIB', 'export-import-bank'],
+        ['CNCS', 'CORP/CNCS', 'corporation-for-national-and-community-service'],
+        ['BEA', 'EAB', 'economic-analysis-bureau'],
+      ] as const;
+      const records = entries.map(([, short_name, slug]) => ({
+        slug,
+        short_name,
+        name: slug.replaceAll('-', ' '),
+        parent_id: null,
+        child_slugs: [],
+      }));
+      stubCatalog(records);
+      const agencies = resolver();
+      const aliases = entries.map(([alias]) => alias);
+      const slugs = entries.map(([, , slug]) => slug);
+      const result = await agencies.resolve(
+        [...aliases, ...entries.map(([, code]) => code)],
+        createMockContext(),
+      );
+      expect(result.agencies).toEqual([...slugs, ...slugs]);
+      expect(result.rewrites).toHaveLength(14);
+      const inspection = await agencies.resolveForInspection(aliases, createMockContext());
+      expect(inspection?.slugs).toEqual(new Set(slugs));
+    });
+
+    it('keeps a catalog acronym ambiguous even if a fallback target exists', async () => {
+      stubCatalog([
+        {
+          name: 'Export-Import Bank',
+          slug: 'export-import-bank',
+          short_name: 'EIB/USEIB',
+          parent_id: null,
+        },
+        { name: 'One', slug: 'one', short_name: 'EXIM', parent_id: 1 },
+        { name: 'Two', slug: 'two', short_name: 'EXIM', parent_id: 1 },
+      ]);
+      await expect(resolver().resolve(['EXIM'], createMockContext())).rejects.toMatchObject({
+        message: expect.stringContaining('one, two'),
+        data: { reason: 'invalid_filter' },
+      });
+    });
+
     const fallbackCatalog = [
       ...catalog.filter((a) => a.slug !== 'epa'),
       {
@@ -367,7 +584,7 @@ describe('Federal Register agency resolver', () => {
           child_slugs: [],
         },
       ];
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(overrideCatalog)));
+      stubCatalog(overrideCatalog);
       const result = await resolver().resolve(['FinCEN', 'NEH', 'BFS'], createMockContext());
       expect(result.agencies).toEqual([
         'other-fincen-agency',
@@ -500,23 +717,38 @@ describe('Federal Register agency resolver', () => {
       const agencies = resolver();
 
       const cases: Array<[string, string]> = [
-        ['Bureau of Land Management', ' Related agencies: Land Management Bureau.'],
+        [
+          'Bureau of Land Management',
+          ' Related agencies: Land Management Bureau (land-management-bureau).',
+        ],
         [
           'National Marine Fisheries Service',
-          ' Related agencies: Marine Mammal Commission, Marine Minerals Administration, U.S. Committee on the Marine Transportation System.',
+          ' Related agencies: Marine Mammal Commission (marine-mammal-commission), Marine Minerals Administration (marine-minerals-administration), U.S. Committee on the Marine Transportation System (u-s-committee-on-the-marine-transportation-system).',
         ],
         [
           'Bureau of Alcohol Tobacco Firearms and Explosives',
-          ' Related agencies: Alcohol, Tobacco, Firearms, and Explosives Bureau.',
+          ' Related agencies: Alcohol, Tobacco, Firearms, and Explosives Bureau (alcohol-tobacco-firearms-and-explosives-bureau).',
         ],
         [
           'Bureau of Alcohol, Tobacco, Firearms & Explosives',
-          ' Related agencies: Alcohol, Tobacco, Firearms, and Explosives Bureau.',
+          ' Related agencies: Alcohol, Tobacco, Firearms, and Explosives Bureau (alcohol-tobacco-firearms-and-explosives-bureau).',
         ],
-        ['Bureau of Investigation', ' Related agencies: Federal Bureau of Investigation.'],
-        ['Office of Management and Budget', ' Related agencies: Management and Budget Office.'],
-        ["Women's Bureau", " Related agencies: National Women's Business Council."],
-        ['Women\u2019s Bureau', " Related agencies: National Women's Business Council."],
+        [
+          'Bureau of Investigation',
+          ' Related agencies: Federal Bureau of Investigation (federal-bureau-of-investigation).',
+        ],
+        [
+          'Office of Management and Budget',
+          ' Related agencies: Management and Budget Office (management-and-budget-office).',
+        ],
+        [
+          "Women's Bureau",
+          " Related agencies: National Women's Business Council (national-womens-business-council).",
+        ],
+        [
+          'Women\u2019s Bureau',
+          " Related agencies: National Women's Business Council (national-womens-business-council).",
+        ],
       ];
 
       for (const [query, expected] of cases) {
@@ -546,12 +778,12 @@ describe('Federal Register agency resolver', () => {
         agencies.resolveForInspection(['Bureau of Land Management'], createMockContext()),
       ).rejects.toMatchObject({
         message:
-          'Unknown Federal Register agency "Bureau of Land Management". Related agencies: Land Management Bureau.',
+          'Unknown Federal Register agency "Bureau of Land Management". Related agencies: Land Management Bureau (land-management-bureau).',
       });
     });
 
     it('scores each rejected value independently and ignores resolved slugs', async () => {
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(suggestionCatalog)));
+      stubCatalog(suggestionCatalog);
       const res = await resolver().resolve(
         ['EPA', 'Bureau of Land Management', 'National Marine Fisheries Service'],
         createMockContext(),
@@ -562,7 +794,7 @@ describe('Federal Register agency resolver', () => {
         'National Marine Fisheries Service',
       ]);
       expect(res.suggestions?.()).toBe(
-        ' Related agencies: Land Management Bureau, Marine Mammal Commission, Marine Minerals Administration, U.S. Committee on the Marine Transportation System.',
+        ' Related agencies: Land Management Bureau (land-management-bureau), Marine Mammal Commission (marine-mammal-commission), Marine Minerals Administration (marine-minerals-administration), U.S. Committee on the Marine Transportation System (u-s-committee-on-the-marine-transportation-system).',
       );
     });
   });

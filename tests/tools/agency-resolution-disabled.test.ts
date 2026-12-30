@@ -33,7 +33,14 @@ it('checks direct slugs against the whole day before other filters and paging wh
   http.install();
   try {
     const result = await runToolContract(listPublicInspectionTool, {
-      agencies: ['FAA', 'federal-aviation-administration', 'energy-department', 'Missing'],
+      agencies: [
+        'FAA',
+        'federal-aviation-administration',
+        'energy-department',
+        'Missing',
+        'CBP',
+        'department-of-energy',
+      ],
       type: ['NOTICE'],
       page: 2,
       per_page: 1,
@@ -48,6 +55,7 @@ it('checks direct slugs against the whole day before other filters and paging wh
     });
     const { notice } = z.object({ notice: z.string() }).parse(result.structuredContent);
     expect(notice).not.toMatch(/federal-aviation-administration|energy-department/);
+    expect(notice).toMatch(/CBP.*department-of-energy/);
     expect(result.content?.map((b) => (b.type === 'text' ? b.text : '')).join(' ')).toContain(
       notice,
     );
@@ -70,7 +78,7 @@ it('passes agency filters upstream verbatim when catalog resolution is disabled'
   http.install();
   try {
     const result = await runToolContract(searchRulesTool, {
-      agencies: ['EPA', 'FinCEN', 'NEH', 'IMLS', 'ACL', 'BFS'],
+      agencies: ['EPA', 'FinCEN', 'NEH', 'IMLS', 'ACL', 'BFS', 'CBP', 'department-of-energy'],
     });
     expect(result.isError).toBeFalsy();
     expect(http.calls).toHaveLength(1);
@@ -82,6 +90,8 @@ it('passes agency filters upstream verbatim when catalog resolution is disabled'
       'IMLS',
       'ACL',
       'BFS',
+      'CBP',
+      'department-of-energy',
     ]);
   } finally {
     http.restore();

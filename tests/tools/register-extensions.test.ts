@@ -774,6 +774,53 @@ it('preserves check time when the count is missing', async () => {
   expect(r.structuredContent).toMatchObject({ commentCount: null, commentCountCheckedAt: checked });
   expect(text(r)).toContain(checked);
 });
+it('discloses every mixed rewrite across Federal Register filters and expands inspection descendants', async () => {
+  const bank = {
+    ...agency,
+    slug: 'export-import-bank',
+    name: 'Export-Import Bank',
+    short_name: 'EIB/USEIB',
+  };
+  const child = { ...agency, slug: 'office', name: 'Office', short_name: null, parent_id: 1 };
+  http.route(
+    {
+      match: /agencies\.json/,
+      respond: () => Response.json([{ ...agency, child_slugs: ['office'] }, child, bank]),
+    },
+    { match: /documents\.json/, respond: () => Response.json({ count: 0 }) },
+    { match: /facets\/yearly/, respond: () => Response.json({}) },
+    {
+      match: /current\.json/,
+      respond: () => Response.json({ results: [{ ...filing, agencies: [child] }] }),
+    },
+  );
+  const agencies = ['eXiM', 'department-of-energy', 'export-import-bank'];
+  const inspection = await runToolContract(listPublicInspectionTool, { agencies });
+  expect(inspection.structuredContent).toMatchObject({
+    totalCount: 1,
+    results: [{ documentNumber: id }],
+  });
+  expect(text(inspection)).toContain(id);
+  for (const r of [
+    inspection,
+    await runToolContract(searchRulesTool, { agencies }),
+    await runToolContract(searchRulesTool, { agencies, facet: 'yearly' }),
+    await runToolContract(searchRulesTool, {
+      agencies,
+      citation: '89 FR 49102',
+      citation_date: '2024-06-11',
+    }),
+    await runToolContract(listOpenCommentsTool, { agencies }),
+  ]) {
+    for (const notice of [
+      'agencies "eXiM" read as export-import-bank.',
+      'agencies "department-of-energy" read as energy-department.',
+    ]) {
+      expect(r.structuredContent).toMatchObject({ notice: expect.stringContaining(notice) });
+      expect(text(r)).toContain(notice);
+    }
+  }
+});
 it('uses normalized names for open comments, citations and inspection', async () => {
   http.route({ match: /agencies.json/, respond: () => Response.json([agency]) });
   http.route({ match: /documents.json|current.json/, respond: () => Response.json({ count: 0 }) });
