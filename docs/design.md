@@ -1305,7 +1305,9 @@ Each step is independently testable; steps 2–4 ship a working keyless server b
 
 Send only one spelling of a field. Public inspection takes a filing day, so it has no snapshot aliases. The CFR aliases leave version history’s `changed_since` independent. The same floors, caps and `REGULATIONS_CLAMP_LIMITS` rules apply to `limit` and `per_page`. Neither `regulations_get_document` nor `regulations_get_cfr_section` accepts `limit` for `max_chars`.
 
-`parseToolArguments` can wrap a lone nonblank string without commas or newlines as a one-item array. Each source keeps its own document types. A presidential subtype still belongs in `presidential_document_type`. For the optional `order` and `docket_type` selections, an empty string means omission. A unique option match tolerates case and surrounding spaces. Whitespace alone and unsupported options still fail.
+Aliases accept equivalent key styles such as `asOfDate`. An empty string means omission for `order`, `docket_type` and optional array filters such as `agency` and `document_type`. Whitespace alone and empty document types inside arrays still fail.
+
+`parseToolArguments` accepts unique option matches regardless of case or surrounding spaces, including array entries. It can also wrap a lone nonblank string without commas or newlines as a one-item array. These repairs run separately. On a Federal Register search, `document_type: ["rule"]` matches `RULE`, but the lone string must be `"RULE"`. Each source keeps its own document types. A presidential subtype belongs in `presidential_document_type`.
 
 ---
 
