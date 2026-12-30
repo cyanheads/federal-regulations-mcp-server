@@ -95,6 +95,7 @@ export const getCfrSectionTool = tool('regulations_get_cfr_section', {
       (bounds) => `Most text characters to return in this window (${bounds}).`,
     ),
   }),
+  inputAliases: { as_of: 'date', as_of_date: 'date' },
   output: z.object({
     cfrCite: z
       .string()

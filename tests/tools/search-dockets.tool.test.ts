@@ -16,6 +16,7 @@ import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
 import { createFetchMock, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import MarkdownIt from 'markdown-it';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { callWire } from '../helpers/call-wire.js';
 import { markdownText } from '../helpers/markdown-text.js';
 
 const configMock = vi.hoisted(() => ({
@@ -233,13 +234,41 @@ describe('searchDocketsTool', () => {
       },
     );
 
-    it('rejects wrong-case docket_type without hitting Regulations.gov', async () => {
-      const result = await runToolContract(searchDocketsTool, {
-        search_term: 'PFAS',
-        docket_type: 'nonrulemaking',
-      } as unknown as Parameters<typeof runToolContract<typeof searchDocketsTool>>[1]);
-      const { error } = errorSurfaces(result);
+    it.each([
+      ['', null],
+      ['nonrulemaking', 'Nonrulemaking'],
+      [' RULEMAKING ', 'Rulemaking'],
+    ] as const)(
+      'sends the canonical filter or omits it for docket_type %j',
+      async (docket_type, expected) => {
+        http.route({ match: isDocketsEndpoint, respond: docketListResponse([], 0) });
+        const result = await callWire(searchDocketsTool, {
+          query: 'PFAS',
+          agency: 'fda',
+          docket_type,
+        });
+        expect(http.calls).toHaveLength(1);
+        const params = new URL(http.calls[0]!.request.url).searchParams;
+        expect(params.get('filter[searchTerm]')).toBe('PFAS');
+        expect(params.get('filter[agencyId]')).toBe('FDA');
+        expect(params.get('filter[docketType]')).toBe(expected);
+        const notice = expected ? `docket_type ${expected}` : 'agency_id FDA.';
+        expect(result.structuredContent).toMatchObject({
+          dockets: [],
+          totalCount: 0,
+          notice: expect.stringContaining(notice),
+        });
+        expect(contentText(result)).toContain(notice);
+      },
+    );
+
+    it.each(['bogus', '  '])('rejects docket_type %j before searching', async (docket_type) => {
+      const { error, text } = errorSurfaces(
+        await callWire(searchDocketsTool, { search_term: 'PFAS', docket_type }),
+      );
       expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(error.data?.reason).toBe('invalid_arguments');
+      expect(text).toContain('docket_type');
       expect(http.calls).toHaveLength(0);
     });
 

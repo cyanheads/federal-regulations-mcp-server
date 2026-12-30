@@ -1,12 +1,7 @@
 /**
- * @fileoverview Contract tests for declared `inputAliases` (`limit`, `agency`,
- * `document_type`, `query`) across all 9 tools: characterization of canonical
- * inputs and advertised `tools/list` JSON Schemas, alias rewriting individually
- * and combined on the 7 aliased tools, framework lone-string-to-array repair
- * and its negative boundaries, value-conversion and `presidential_document_type`
- * separation, `per_page` floors/caps under both `REGULATIONS_CLAMP_LIMITS` modes,
- * alias-plus-canonical collision rejection, rejection on unaliased tools, and
- * composition with `REGULATIONS_NORMALIZE_INPUTS` and `AgencyResolver`.
+ * @fileoverview Contract tests for declared `inputAliases` across all 9 tools.
+ * Covers canonical schemas, key collisions and how aliases interact with
+ * value repairs, date selection, paging, normalization and agency resolution.
  * Runs through `runToolContract` and the real services against a strict fetch
  * fake so both `structuredContent` and `content[]` are verified end to end.
  * @module tests/tools/input-aliases.test
@@ -16,8 +11,9 @@ import { z } from '@cyanheads/mcp-ts-core';
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
 import { JsonRpcErrorCode, type McpError } from '@cyanheads/mcp-ts-core/errors';
 import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
-import { createFetchMock, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { createFetchMock, type runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { callWire } from '../helpers/call-wire.js';
 
 vi.mock('@/services/ecfr-mirror/ecfr-mirror.js', () => ({
   mirrorReady: () => Promise.resolve(false),
@@ -350,14 +346,6 @@ async function loadTools(env: Record<string, string | undefined> = {}) {
 /** Join all text blocks from a tool result (including trailing enrichment). */
 function contentText(result: Awaited<ReturnType<typeof runToolContract>>): string {
   return (result.content ?? []).map((b) => (b.type === 'text' ? b.text : '')).join('\n');
-}
-
-/** Invoke a tool contract with raw JSON wire arguments (aliases, lone strings, invalid inputs). */
-function callWire(
-  definition: Parameters<typeof runToolContract>[0],
-  args: Record<string, unknown>,
-) {
-  return runToolContract(definition, args as never);
 }
 
 /** Clear recorded HTTP calls and re-register the standard upstream routes. */
@@ -723,7 +711,142 @@ describe('characterization — canonical surface & tools/list JSON Schema parity
   });
 });
 
-describe('declared inputAliases across all 7 tools', () => {
+describe('CFR point-in-time dates', () => {
+  const date = '2024-02-29';
+
+  it.each(['as_of', 'as_of_date', 'asOf', 'AS-OF-DATE'])(
+    'uses %s like date with limit in structure and search, retaining the current index notice',
+    async (key) => {
+      const { browseCfrTool } = await loadTools();
+      registerStandardRoutes();
+      for (const args of [
+        { mode: 'structure', title: 40, part: 'Part 50', limit: 1 },
+        { mode: 'search', title: 40, query: 'lead', limit: 2 },
+        { mode: 'structure' },
+      ]) {
+        const alias = await callWire(browseCfrTool, { ...args, [key]: date });
+        expect(alias.isError).toBeUndefined();
+        if (!args.title) {
+          expect(alias.structuredContent).toMatchObject({
+            date: '2026-09-18',
+            notice: expect.stringContaining(date),
+          });
+          expect(contentText(alias)).toContain('only the current title index');
+        } else {
+          expect(alias.structuredContent).toMatchObject({
+            date,
+            truncated: true,
+            shown: args.limit,
+          });
+          expect(contentText(alias)).toContain(date);
+          if (args.mode === 'search') {
+            expect(queryFor('/search/').get('date')).toBe(date);
+          } else {
+            const paths = http.calls.map((c) => new URL(c.request.url).pathname);
+            expect(paths).toContain(`/api/versioner/v1/structure/${date}/title-40.json`);
+          }
+        }
+        const canonical = await callWire(browseCfrTool, { ...args, date });
+        expect(alias.structuredContent).toEqual(canonical.structuredContent);
+        expect(alias.content).toEqual(canonical.content);
+      }
+    },
+  );
+
+  it('reports an empty page for the requested snapshot', async () => {
+    const { browseCfrTool } = await loadTools();
+    registerStandardRoutes();
+    const past = await callWire(browseCfrTool, {
+      mode: 'structure',
+      title: 40,
+      part: '50',
+      asOfDate: '2024–02–29',
+      limit: 1,
+      page: 3,
+    });
+    expect(past.structuredContent).toMatchObject({
+      date,
+      nodes: [],
+      notice: expect.stringContaining('Page 3 is past the end'),
+    });
+    expect(contentText(past)).toContain(date);
+    expect(contentText(past)).toContain('Page 3 is past the end');
+  });
+
+  it('keeps date validation, collision hints and unrelated date names distinct', async () => {
+    const { getCfrSectionTool, browseCfrTool, listPublicInspectionTool } = await loadTools();
+    registerStandardRoutes();
+    const section = (args: Record<string, string>) =>
+      callWire(getCfrSectionTool, { title: 40, part: '50', ...args });
+    const structure = (args: Record<string, string>) =>
+      callWire(browseCfrTool, { mode: 'structure', title: 40, ...args });
+
+    for (const key of ['as_of', 'as_of_date']) {
+      const inspection = invalidArgs(await callWire(listPublicInspectionTool, { [key]: date }));
+      expect(inspection.text).toContain(`Unknown key ${key}`);
+      for (const read of [section, structure]) {
+        const bad = invalidArgs(await read({ [key]: '2025-02-29' }));
+        expect(bad.text).toContain(`Validated ${key} as date.`);
+        expect(bad.text).toContain('Not a real calendar date');
+        const duplicate = invalidArgs(await read({ date, [key]: date }));
+        expect(duplicate.text).toContain(`${key} is an alias of date`);
+      }
+    }
+    for (const read of [section, structure]) {
+      for (const key of ['effective_date', 'issue_date']) {
+        expect(invalidArgs(await read({ [key]: date })).text).toContain(`Unknown key ${key}`);
+      }
+      for (const pair of [
+        { as_of: date, as_of_date: '2024-03-01' },
+        { asOfDate: date, as_of: date },
+      ] as const) {
+        const duplicate = invalidArgs(await read(pair));
+        expect(duplicate.text).toContain('send one of them, not both');
+        expect(duplicate.error.data?.recovery).toMatchObject({
+          hint: expect.stringContaining('send one of them, not both'),
+        });
+      }
+    }
+    expect(http.calls).toHaveLength(0);
+    for (const read of [section, structure]) {
+      const future = errorSurfaces(await read({ as_of_date: '2026-09-19' }));
+      expect(future.error.data).toMatchObject({
+        reason: 'date_out_of_range',
+        recovery: { hint: expect.stringContaining('omit date') },
+      });
+      expect(future.text).toContain('2026-09-18');
+      expect(future.text).toContain('omit date');
+    }
+  });
+
+  it('keeps the issue filter separate from the ignored date in versions mode', async () => {
+    const { browseCfrTool } = await loadTools();
+    registerStandardRoutes();
+    const args = {
+      mode: 'versions',
+      title: 40,
+      changed_since: '2024-01-02',
+      limit: 1,
+    };
+    const history = await callWire(browseCfrTool, args);
+    expect(history.structuredContent).toMatchObject({
+      versions: [{ date: '2024-01-01', issueDate: '2024-01-02' }],
+    });
+    expect(contentText(history)).toContain('2024-01-02');
+    for (const key of ['date', 'as_of', 'as_of_date']) {
+      resetStandardRoutes();
+      const dated = await callWire(browseCfrTool, { ...args, [key]: '2099-01-01' });
+      expect(dated.structuredContent).toEqual(history.structuredContent);
+      expect(dated.content).toEqual(history.content);
+      const params = queryFor('/versions/');
+      expect(params.get('issue_date[gte]')).toBe('2024-01-02');
+      expect(params.has('date')).toBe(false);
+      expect(http.calls).toHaveLength(1);
+    }
+  });
+});
+
+describe('declared inputAliases', () => {
   it('regulations_search_rules accepts the #122 repro and individual/array aliases on both surfaces', async () => {
     const { searchRulesTool } = await loadTools();
     registerStandardRoutes();
@@ -1070,16 +1193,42 @@ describe('declared inputAliases across all 7 tools', () => {
   });
 });
 
-describe('lone-string repair negative cases & no value conversion', () => {
-  it('rejects blank, comma-joined, and newline-joined strings on array aliases without wrapping', async () => {
+describe('optional array alias repairs', () => {
+  it('treats empty scalar filters as omitted on read-only tools', async () => {
+    const { searchRulesTool, getDocketTool } = await loadTools();
+    registerStandardRoutes();
+
+    const rules = await callWire(searchRulesTool, { agency: '', document_type: '' });
+    expect(rules.isError).toBeUndefined();
+    const params = queryFor('/documents.json');
+    expect(params.has('conditions[agencies][]')).toBe(false);
+    expect(params.has('conditions[type][]')).toBe(false);
+    expect(rules.structuredContent).toMatchObject({ results: [{ documentNumber: '2024-21902' }] });
+    expect(contentText(rules)).toContain('2024-21902');
+
+    const docket = await callWire(getDocketTool, {
+      docket_id: 'EPA-HQ-OW-2022-0114',
+      document_type: '',
+    });
+    expect(docket.isError).toBeUndefined();
+    expect(queryFor('/v4/documents?').has('filter[documentType]')).toBe(false);
+    expect(docket.structuredContent).toMatchObject({
+      documents: [{ documentId: 'EPA-HQ-OW-2022-0114-0001' }],
+    });
+    expect(contentText(docket)).toContain('EPA-HQ-OW-2022-0114-0001');
+  });
+
+  it('rejects whitespace, joined strings and invalid array elements', async () => {
     const { searchRulesTool, getDocketTool } = await loadTools();
     registerStandardRoutes();
 
     for (const [bad, expectedRewrite] of [
-      [{ agency: '' }, 'Validated agency as agencies.'],
+      [{ agency: '  ' }, 'Validated agency as agencies.'],
       [{ agency: 'EPA,FDA' }, 'Validated agency as agencies.'],
       [{ agency: 'EPA\nFDA' }, 'Validated agency as agencies.'],
-      [{ document_type: '' }, 'Validated document_type as type.'],
+      [{ document_type: '  ' }, 'Validated document_type as type.'],
+      [{ document_type: ['RULE', ''] }, 'Validated document_type as type.'],
+      [{ document_type: 'RULE\nPRORULE' }, 'Validated document_type as type.'],
       [{ document_type: 'RULE,PRORULE' }, 'Validated document_type as type.'],
     ] as const) {
       const res = invalidArgs(await callWire(searchRulesTool, bad));
@@ -1087,7 +1236,9 @@ describe('lone-string repair negative cases & no value conversion', () => {
     }
 
     for (const bad of [
-      { docket_id: 'EPA-HQ-OW-2022-0114', document_type: '' },
+      { docket_id: 'EPA-HQ-OW-2022-0114', document_type: '  ' },
+      { docket_id: 'EPA-HQ-OW-2022-0114', document_type: ['Rule', ''] },
+      { docket_id: 'EPA-HQ-OW-2022-0114', document_type: 'Rule\nNotice' },
       { docket_id: 'EPA-HQ-OW-2022-0114', document_type: 'Rule,Notice' },
     ]) {
       const res = invalidArgs(await callWire(getDocketTool, bad));
@@ -1101,7 +1252,7 @@ describe('lone-string repair negative cases & no value conversion', () => {
     const { searchRulesTool, getDocketTool } = await loadTools();
     registerStandardRoutes();
 
-    // Federal Register enum value "RULE" is rejected on Regulations.gov get_docket (expects "Rule").
+    // Wrapping a lone string doesn't also repair the case of its element.
     const wrongCase = invalidArgs(
       await callWire(getDocketTool, {
         docket_id: 'EPA-HQ-OW-2022-0114',
@@ -1109,6 +1260,14 @@ describe('lone-string repair negative cases & no value conversion', () => {
       }),
     );
     expect(wrongCase.text).toContain('Validated document_type as document_types.');
+
+    const wrongVocabulary = invalidArgs(
+      await callWire(getDocketTool, {
+        docket_id: 'EPA-HQ-OW-2022-0114',
+        document_type: ['PRORULE'],
+      }),
+    );
+    expect(wrongVocabulary.text).toContain('Validated document_type as document_types.');
 
     // Presidential subtype sent as document_type (lone string or array) fails on type, never routed to presidential_document_type.
     const eoLone = invalidArgs(

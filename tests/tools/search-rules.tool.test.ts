@@ -9,6 +9,7 @@
 import { getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FrSearchResponse } from '@/services/federal-register/types.js';
+import { callWire } from '../helpers/call-wire.js';
 import { handlerContext } from '../helpers/handler-context.js';
 
 const searchFn = vi.hoisted(() => vi.fn());
@@ -152,6 +153,36 @@ describe('searchRulesTool', () => {
       expect(await sentOrder({ query: 'ozone', order: 'oldest' })).toBe('oldest');
       expect(await sentOrder({ query: 'ozone', order: 'newest' })).toBe('newest');
       expect(await sentOrder({ order: 'relevance' })).toBe('relevance');
+    });
+
+    it.each([
+      [{ query: 'ozone' }, 'relevance'],
+      [{ rin: '2040-AG18' }, 'newest'],
+      [{ query: '', limit: 2 }, 'newest'],
+    ] as const)(
+      'uses the default order for %j when the selection is blank',
+      async (filters, order) => {
+        searchFn.mockResolvedValue({ totalCount: 1, results: [sampleRow] });
+        const result = await callWire(searchRulesTool, { ...filters, order: '' });
+        expect(searchFn.mock.calls[0]?.[0]).toMatchObject({ order });
+        expect(result.structuredContent).toMatchObject({
+          results: [{ documentNumber: '2025-14555' }],
+        });
+        expect(result.content).toContainEqual(
+          expect.objectContaining({ text: expect.stringContaining('2025-14555') }),
+        );
+      },
+    );
+
+    it.each(['bogus', '   '])('rejects order %j before searching', async (order) => {
+      const result = await callWire(searchRulesTool, { order });
+      expect(result.structuredContent).toMatchObject({
+        error: { code: -32602, data: { reason: 'invalid_arguments' } },
+      });
+      expect(result.content).toContainEqual(
+        expect.objectContaining({ text: expect.stringContaining('order') }),
+      );
+      expect(searchFn).not.toHaveBeenCalled();
     });
   });
 

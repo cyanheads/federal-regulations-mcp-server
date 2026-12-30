@@ -57,7 +57,7 @@ export const searchDocketsTool = tool('regulations_search_dockets', {
       .enum(['Rulemaking', 'Nonrulemaking'])
       .optional()
       .describe(
-        'Exact-case docket type filter: "Rulemaking" (proposed/final rules) or "Nonrulemaking" (citizen petitions, notices, guidance). Omit for both.',
+        'Filter by "Rulemaking" (proposed/final rules) or "Nonrulemaking" (citizen petitions, notices, guidance). Case and surrounding spaces are normalized. Omit or send "" for both.',
       ),
     per_page: perPageInput(
       PER_PAGE,

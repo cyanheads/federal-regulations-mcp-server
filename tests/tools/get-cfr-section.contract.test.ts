@@ -21,6 +21,7 @@ import type { McpError } from '@cyanheads/mcp-ts-core/errors';
 import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
 import { createFetchMock, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { callWire } from '../helpers/call-wire.js';
 import { handlerContext } from '../helpers/handler-context.js';
 import { markdownText } from '../helpers/markdown-text.js';
 import { readResourceOverWire } from '../helpers/read-resource.js';
@@ -242,6 +243,33 @@ afterAll(() => {
 });
 
 describe('characterization: reads that already resolve', () => {
+  it('pins a historical section and its text window to the requested date', async () => {
+    serveVersioner(() => xml(XML_141_61));
+    const args = { title: 40, part: '141', section: '141.61', max_chars: 7 };
+    const date = '2024-02-29';
+    const result = await runToolContract(getCfrSectionTool, { ...args, date });
+    expect(structured(result)).toMatchObject({
+      date,
+      source: 'live',
+      bodyText: '(a) The',
+      bodyTextNextOffset: 7,
+    });
+    expect(text(result)).toContain(date);
+    expect(text(result)).toContain('offset=7');
+    const aliases = ['as_of', 'as_of_date', 'asOf', 'AS-OF-DATE'];
+    for (const key of aliases) {
+      const alias = await callWire(getCfrSectionTool, { ...args, [key]: date });
+      expect(structured(alias)).toEqual(structured(result));
+      expect(alias.content).toEqual(result.content);
+    }
+    const past = await callWire(getCfrSectionTool, { ...args, as_of: date, offset: 9000 });
+    expect(structured(past)).toMatchObject({ date, bodyText: '', bodyTextLength: 8956 });
+    expect(text(past)).toContain('past the end');
+    expect(fullRequests()).toHaveLength(aliases.length + 2);
+    for (const request of fullRequests()) expect(request.date).toBe(date);
+    expect(pendingRulesRequests()).toHaveLength(0);
+  });
+
   it('reads 40 CFR 141.61 as given, live, in one /full/ request', async () => {
     serveVersioner((req) => (req.section === '141.61' ? xml(XML_141_61) : null));
     const result = await runToolContract(getCfrSectionTool, {
